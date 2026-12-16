@@ -312,6 +312,39 @@ button {
   cursor: pointer;
 }
 
+.ref-folder > summary {
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ref-folder > summary:hover {
+  background: var(--hover);
+}
+
+.ref-folder-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 12px);
+  vertical-align: middle;
+}
+
+.ref-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ref-folder:not([open]) > summary .tree-icon {
+  fill: none;
+}
+
+.ref-folder-children {
+  padding-inline-start: 10px;
+}
+
 .ref-note {
   padding: 4px;
   color: var(--muted);

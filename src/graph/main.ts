@@ -12,6 +12,7 @@ import type {
   FileChange,
   GraphLoad,
   Ref,
+  RefTarget,
   RefTargetsLoad,
   RepoInfo,
   RepoStatus,
@@ -334,6 +335,11 @@ function closeSearch(): void {
 let navTargets: RefTargetsLoad | null = null
 let navSeq = 0
 let navBranch: string | null = null
+const navFolderOpen = new Map<string, boolean>()
+type RefKind = keyof typeof refGroups
+const refKinds: RefKind[] = ['branch', 'remote', 'tag']
+const refSection = (kind: RefKind) => refGroups[kind].closest('details')!
+let sectionsBeforeFilter: boolean[] | null = null
 
 async function loadRefNav(): Promise<void> {
   refNavEl.hidden = !wideNav.matches || !repo
@@ -360,24 +366,19 @@ function renderRefNav(): void {
   const query = refFilterEl.value.trim().toLowerCase()
   const targets = navTargets?.ok ? navTargets.refs : []
   const matches = targets.filter((ref) => (showRemotes || ref.kind !== 'remote') && ref.name.toLowerCase().includes(query))
-  const entries = { branch: [] as HTMLElement[], remote: [] as HTMLElement[], tag: [] as HTMLElement[] }
-  for (const ref of matches) {
-    const isCurrent = ref.kind === 'branch' && ref.name === repo?.branch
-    const button = el('button', isCurrent ? 'ref-link current' : 'ref-link')
-    button.type = 'button'
-    button.title = isCurrent ? `${ref.name} (checked out)` : ref.name
-    const glyph = isCurrent
-      ? currentBranchIcon()
-      : ref.kind === 'remote' && isGitHubRef(ref.name) ? githubIcon() : icon(ICONS[ref.kind])
-    button.append(glyph, el('span', '', ref.name))
-    button.addEventListener('click', () => void showInGraph(ref.hash))
-    entries[ref.kind].push(button)
+  if (query) sectionsBeforeFilter ??= refKinds.map((kind) => refSection(kind).open)
+  else if (sectionsBeforeFilter) {
+    for (const [i, kind] of refKinds.entries()) refSection(kind).open = sectionsBeforeFilter[i]
+    sectionsBeforeFilter = null
   }
-  for (const kind of ['branch', 'remote', 'tag'] as const) {
-    const group = refGroups[kind]
-    group.replaceChildren(...entries[kind])
-    const section = group.closest('details')!
-    section.hidden = entries[kind].length === 0
+  for (const kind of refKinds) {
+    const refs = matches.filter((ref) => ref.kind === kind)
+    const entries = kind === 'tag'
+      ? refs.map((ref) => renderRefLink(ref, ref.name))
+      : renderRefFolders(buildTree(refs, (ref) => ref.name), kind, '', Boolean(query))
+    refGroups[kind].replaceChildren(...entries)
+    const section = refSection(kind)
+    section.hidden = entries.length === 0
     if (query && !section.hidden) section.open = true
   }
   const note = !navTargets ? 'Loading refs…'
@@ -386,6 +387,52 @@ function renderRefNav(): void {
     : navTargets.truncated ? 'More refs are available in history search' : ''
   refNoteEl.textContent = note
   refNoteEl.hidden = !note
+}
+
+function renderRefLink(ref: RefTarget, label: string): HTMLButtonElement {
+  const isCurrent = ref.kind === 'branch' && ref.name === navBranch
+  const button = el('button', isCurrent ? 'ref-link current' : 'ref-link')
+  button.type = 'button'
+  button.title = isCurrent ? `${ref.name} (checked out)` : ref.name
+  button.setAttribute('aria-label', button.title)
+  const glyph = isCurrent
+    ? currentBranchIcon()
+    : ref.kind === 'remote' && isGitHubRef(ref.name) ? githubIcon() : icon(ICONS[ref.kind])
+  button.append(glyph, el('span', '', label))
+  button.addEventListener('click', () => void showInGraph(ref.hash))
+  return button
+}
+
+function renderRefFolders(folder: Folder<RefTarget>, kind: 'branch' | 'remote', parent: string, filtering: boolean): HTMLElement[] {
+  const entries: HTMLElement[] = []
+  for (const child of [...folder.folders.values()].sort((a, b) => byName(a.name, b.name))) {
+    const prefix = parent ? `${parent}/${child.name}` : child.name
+    const key = `${kind}:${prefix}`
+    const details = el('details', 'ref-folder')
+    const summary = el('summary', '')
+    summary.title = prefix
+    const label = el('span', 'ref-folder-label')
+    label.append(treeIcon('folder'), el('span', 'ref-folder-name', child.name))
+    summary.append(label)
+    const contents = el('div', 'ref-folder-children')
+    contents.append(...renderRefFolders(child, kind, prefix, filtering))
+    const containsHead = kind === 'branch' && navBranch?.startsWith(`${prefix}/`)
+    const defaultOpen = Boolean(containsHead || (kind === 'remote' && !parent))
+    let wasOpen = filtering || (navFolderOpen.get(key) ?? defaultOpen)
+    details.open = wasOpen
+    details.addEventListener('toggle', () => {
+      if (!filtering && details.isConnected && details.open !== wasOpen) {
+        wasOpen = details.open
+        navFolderOpen.set(key, wasOpen)
+      }
+    })
+    details.append(summary, contents)
+    entries.push(details)
+  }
+  const leaves = folder.entries.map((ref) => ({ ref, label: baseName(ref.name) }))
+  leaves.sort((a, b) => byName(a.label, b.label))
+  entries.push(...leaves.map(({ ref, label }) => renderRefLink(ref, label)))
+  return entries
 }
 
 function renderNavModes(): void {
@@ -496,6 +543,7 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
     select(null)
     selectionInitialized = false
     refFilterEl.value = ''
+    navFolderOpen.clear()
     navTargets = null
     listEl.scrollTop = 0
   }
@@ -1293,34 +1341,34 @@ function parentLink(hash: string): HTMLElement {
 
 // ---- Changed files as a folder tree ----------------------------------------------------------
 
-interface Folder {
+interface Folder<T> {
   name: string
-  folders: Map<string, Folder>
-  files: FileChange[]
+  folders: Map<string, Folder<T>>
+  entries: T[]
 }
 
-function buildTree(files: FileChange[]): Folder {
-  const root: Folder = { name: '', folders: new Map(), files: [] }
-  for (const file of files) {
+function buildTree<T>(entries: T[], pathOf: (entry: T) => string): Folder<T> {
+  const root: Folder<T> = { name: '', folders: new Map(), entries: [] }
+  for (const entry of entries) {
     let folder = root
-    for (const part of file.path.split('/').slice(0, -1)) {
+    for (const part of pathOf(entry).split('/').slice(0, -1)) {
       let next = folder.folders.get(part)
       if (!next) {
-        next = { name: part, folders: new Map(), files: [] }
+        next = { name: part, folders: new Map(), entries: [] }
         folder.folders.set(part, next)
       }
       folder = next
     }
-    folder.files.push(file)
+    folder.entries.push(entry)
   }
   return root
 }
 
 /** A folder whose only content is one folder merges into it: `apps / web / src`. */
-function compact(folder: Folder): { label: string; folder: Folder } {
+function compact(folder: Folder<FileChange>): { label: string; folder: Folder<FileChange> } {
   const names = [folder.name]
-  while (folder.files.length === 0 && folder.folders.size === 1) {
-    folder = folder.folders.values().next().value as Folder
+  while (folder.entries.length === 0 && folder.folders.size === 1) {
+    folder = folder.folders.values().next().value as Folder<FileChange>
     names.push(folder.name)
   }
   return { label: names.join(' / '), folder }
@@ -1341,7 +1389,7 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensiti
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 /** Folders first, then files, each by name; every folder folds on click. */
-function renderFolderContents(folder: Folder, rev: string): HTMLElement {
+function renderFolderContents(folder: Folder<FileChange>, rev: string): HTMLElement {
   const list = el('ul', 'tree')
   for (const child of [...folder.folders.values()].sort((a, b) => byName(a.name, b.name))) {
     const { label, folder: shown } = compact(child)
@@ -1370,7 +1418,7 @@ function renderFolderContents(folder: Folder, rev: string): HTMLElement {
     item.append(toggle, contents)
     list.append(item)
   }
-  for (const file of [...folder.files].sort((a, b) => byName(baseName(a.path), baseName(b.path)))) {
+  for (const file of [...folder.entries].sort((a, b) => byName(baseName(a.path), baseName(b.path)))) {
     const item = el('li', '')
     item.append(renderFile(file, rev))
     list.append(item)
@@ -1437,7 +1485,7 @@ function renderFiles(files: FileChange[], truncated: boolean, rev: string, merge
     section.append(el('p', 'pending', 'No file changes.'))
     return section
   }
-  section.append(renderFolderContents(buildTree(files), rev))
+  section.append(renderFolderContents(buildTree(files, (file) => file.path), rev))
   if (truncated) section.append(el('p', 'pending', `Only the first ${files.length} files are listed.`))
   return section
 }
