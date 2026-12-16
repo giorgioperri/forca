@@ -1,14 +1,14 @@
 /* Colours come from Orca's theme (--orca-*); lane colours are our own and read on both themes. */
 :root {
   --row-h: 24px;
-  --lane-0: #3b82f6;
-  --lane-1: #f59e0b;
-  --lane-2: #10b981;
-  --lane-3: #ec4899;
-  --lane-4: #8b5cf6;
-  --lane-5: #f97316;
-  --lane-6: #06b6d4;
-  --lane-7: #ef4444;
+  --lane-0: #e29a21;
+  --lane-1: #32a8f2;
+  --lane-2: #26a866;
+  --lane-3: #d16d98;
+  --lane-4: #9b7ae5;
+  --lane-5: #e87b3e;
+  --lane-6: #1db2b5;
+  --lane-7: #e95757;
   --fg: var(--orca-foreground, #ddd);
   --muted: var(--orca-muted-foreground, #999);
   /* Orca paints its right sidebar with --sidebar, which frames don't get. --card is the same grey
@@ -16,7 +16,12 @@
   --bg: var(--orca-card, var(--orca-background, #171717));
   --border: var(--orca-border, #333);
   --hover: color-mix(in srgb, var(--fg) 6%, transparent);
-  --selected: color-mix(in srgb, var(--orca-primary, #3b82f6) 22%, transparent);
+  --selected: #005fc5;
+  --selected-fg: #fff;
+  --chrome: color-mix(in srgb, var(--fg) 5%, var(--bg));
+  --author-w: clamp(96px, 17vw, 160px);
+  --hash-w: 64px;
+  --date-w: 112px;
   /* Surfaces: small steps of the text colour over the background, so they suit either theme. */
   --surface-1: color-mix(in srgb, var(--fg) 3%, var(--bg));
   --surface-2: color-mix(in srgb, var(--fg) 6%, var(--bg));
@@ -57,8 +62,9 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--border);
+  background: var(--chrome);
   flex: none;
 }
 
@@ -118,19 +124,19 @@ button {
   gap: 2px;
   min-width: 0;
   max-width: 45%;
-  height: 20px;
+  height: 24px;
   padding: 0 4px 0 8px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--orca-secondary, #2a2a2a);
-  color: var(--orca-secondary-foreground, var(--fg));
+  border: 1px solid var(--surface-line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
   cursor: pointer;
   transition: background-color 120ms ease-out;
 }
 
 .branch:hover,
 .branch[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--fg) 12%, var(--orca-secondary, #2a2a2a));
+  background: var(--surface-2);
 }
 
 .branch:focus-visible {
@@ -259,15 +265,28 @@ button {
   margin-left: 6px;
 }
 
+.history {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .list {
   position: relative;
   flex: 1;
+  min-height: 0;
   overflow: auto;
   outline: none;
 }
 
+.list:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--selected);
+}
+
 .graph {
   position: absolute;
+  z-index: 1;
   left: 0;
   top: 0;
   pointer-events: none;
@@ -276,7 +295,7 @@ button {
 
 .graph path {
   fill: none;
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 .graph circle {
@@ -291,9 +310,10 @@ button {
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: var(--row-h);
   padding-right: 8px;
+  border-radius: 4px;
   cursor: default;
   white-space: nowrap;
 }
@@ -313,7 +333,7 @@ button {
 }
 
 .row.wip .subject {
-  font-style: italic;
+  font-weight: 600;
 }
 
 /* A stash: a hollow node beside the commit it was made on. */
@@ -326,12 +346,21 @@ button {
   font-style: italic;
 }
 
-.row.wip .author {
-  max-width: none;
+.worktree-counts {
+  max-width: 48%;
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row[aria-selected='true'] {
   background: var(--selected);
+  color: var(--selected-fg);
+}
+
+.row[aria-selected='true'] :is(.author, .date, .hash, .excerpt, .subject, .worktree-counts) {
+  color: inherit;
 }
 
 .subject {
@@ -363,6 +392,60 @@ button {
   text-overflow: ellipsis;
 }
 
+.columns,
+.date-absolute {
+  display: none;
+}
+
+.date {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 600px) {
+  .list,
+  .columns {
+    scrollbar-gutter: stable;
+  }
+
+  .columns {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 8px;
+    padding: 4px 8px;
+    overflow: hidden;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  :is(.columns, .row) .author {
+    width: var(--author-w);
+    max-width: none;
+  }
+
+  :is(.columns, .row) .hash {
+    width: var(--hash-w);
+  }
+
+  :is(.columns, .row) .date {
+    width: var(--date-w);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .date-absolute {
+    display: inline;
+  }
+
+  .date-relative {
+    display: none;
+  }
+}
+
 /* The right sidebar is narrow: secondary columns appear only with room. */
 @media (max-width: 479px) {
   .author {
@@ -376,24 +459,59 @@ button {
   }
 }
 
+.refs {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 48%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+@media (min-width: 600px) {
+  .refs {
+    max-width: calc((100% - var(--author-w) - var(--hash-w) - var(--date-w)) * 0.55);
+  }
+}
+
 .ref {
-  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  min-width: 23px;
   max-width: 140px;
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 4px;
-  border: 1px solid currentColor;
+  border: 1px solid color-mix(in srgb, currentColor 65%, var(--bg));
+  background: color-mix(in srgb, currentColor 12%, var(--bg));
   font-size: 11px;
   line-height: 16px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.ref .name {
+.ref svg {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.row[aria-selected='true'] .ref {
+  background: color-mix(in srgb, currentColor 16%, var(--bg));
+}
+
+.ref :is(.name, .remote) {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ref .name {
   color: var(--fg);
 }
 
@@ -402,17 +520,13 @@ button {
 }
 
 .ref .remote {
+  max-width: 48px;
   color: var(--muted);
   font-style: italic;
 }
 
 .ref.tag {
   border-style: dashed;
-}
-
-.ref.tag::before {
-  content: '#';
-  color: var(--muted);
 }
 
 .ref.stash {
@@ -433,8 +547,7 @@ button {
   color: var(--muted);
 }
 
-/* ---- Commit details: an expanded row under the selected commit ---- */
-/* Indented by the graph's width (set inline) so the lanes run through it on the left. */
+/* ---- Commit inspector: docked below history, inline in the narrow sidebar ---- */
 
 .details {
   position: relative;
@@ -445,6 +558,67 @@ button {
   border-top: 1px solid var(--surface-line);
   border-bottom: 1px solid var(--surface-line);
   background: var(--surface-1);
+}
+
+.details.docked {
+  flex: none;
+  height: clamp(152px, 38vh, 360px);
+  max-height: none;
+  padding: 0;
+  border-top-color: var(--border);
+  border-bottom: 0;
+  background: var(--bg);
+}
+
+.details.docked .details-grid {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0;
+  align-items: stretch;
+}
+
+.details.docked :is(.details-meta, .details-message, .details-files) {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.details.docked :is(.details-message, .details-files) {
+  border-top: 1px solid var(--surface-line);
+}
+
+.details.docked .details-message::first-line {
+  font-weight: 600;
+}
+
+.details.docked .details-files {
+  border-top: 0;
+  border-left: 1px solid var(--surface-line);
+}
+
+.details.docked .details-controls {
+  position: sticky;
+  z-index: 1;
+  inset: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  padding: 2px 8px 2px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--chrome);
+}
+
+.details-title {
+  display: none;
+}
+
+.details.docked .details-title {
+  display: block;
+  flex: 1;
+  font-weight: 600;
+}
+
+.details.docked > :is(.pending, .error) {
+  padding: 8px 12px;
 }
 
 .details-grid {
@@ -840,8 +1014,8 @@ button.tree-row:hover .name {
   transition: background-color 120ms ease-out;
 }
 
-.row:hover .ref {
-  background: color-mix(in srgb, currentColor 10%, transparent);
+.row:not([aria-selected='true']) .ref:hover {
+  background: color-mix(in srgb, currentColor 20%, var(--bg));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -862,7 +1036,7 @@ button.tree-row:hover .name {
   gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-1);
+  background: var(--chrome);
   flex: none;
   container-type: inline-size;
   container-name: toolbar;
@@ -878,9 +1052,9 @@ button.tree-row:hover .name {
   height: 26px;
   min-width: 0;
   padding: 0 6px;
-  border: 1px solid var(--surface-line);
-  border-radius: 6px;
-  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
   color: inherit;
   cursor: pointer;
   transition:
@@ -890,6 +1064,13 @@ button.tree-row:hover .name {
 
 .tool:hover:not(:disabled) {
   background: var(--surface-line);
+}
+
+@media (min-width: 600px) {
+  .tool {
+    flex: 0 0 auto;
+    min-width: 65px;
+  }
 }
 
 .tool svg {

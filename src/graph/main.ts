@@ -31,10 +31,12 @@ const PAGE = 200
 /** The most commits the worker sends for one request (its MAX_LIMIT). */
 const MAX_PAGE = 1000
 const ROW_H = 24
-const COL_W = 14
-const PAD_X = 10
-const NODE_R = 4
+const COL_W = 12
+const PAD_X = 8
+const NODE_R = 3
 const LANE_COLORS = 8
+const historyDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+const dockDetails = matchMedia('(min-width: 600px) and (min-height: 440px)')
 const PINS_KEY = 'finline.pins'
 const MAX_PINS = 200
 
@@ -51,6 +53,8 @@ const searchCountEl = $<HTMLElement>('search-count')
 const searchScopeEl = $<HTMLButtonElement>('search-scope')
 const searchClearEl = $<HTMLButtonElement>('search-clear')
 const messageEl = $<HTMLElement>('message')
+const historyEl = $<HTMLElement>('history')
+const columnsEl = $<HTMLElement>('columns')
 const listEl = $<HTMLElement>('list')
 const graphEl = $<SVGSVGElement>('graph')
 const rowsEl = $<HTMLElement>('rows')
@@ -400,12 +404,12 @@ let status: RepoStatus | null = null
 let statusSeq = 0
 const toolbar = createToolbar()
 refreshEl.closest('header')?.after(toolbar.node)
-// A file's diff takes the list's place; the list keeps its scroll for when it comes back.
+// A file's diff takes the history's place; the list keeps its scroll for when it comes back.
 let listScroll = 0
 const diffView = createDiffView({
   onToggle: (open) => {
     if (open) listScroll = listEl.scrollTop
-    listEl.hidden = open
+    historyEl.hidden = open
     if (!open) {
       listEl.scrollTop = listScroll
       drawGraph()
@@ -413,7 +417,7 @@ const diffView = createDiffView({
     }
   }
 })
-listEl.after(diffView.node)
+historyEl.after(diffView.node)
 // The repository name in the header is a button: it points the graph at another workspace's repository.
 const switchRepoEl = $<HTMLButtonElement>('switch-repo')
 
@@ -474,7 +478,7 @@ function wipCount(): number {
 /** The row's subject, empty without a row; a change means the list has to be redrawn. */
 function wipLabel(): string {
   const count = wipCount()
-  return count > 0 && commits.length > 0 ? `Uncommitted changes (${count})` : ''
+  return count > 0 && commits.length > 0 ? `Local Changes (${count})` : ''
 }
 
 function wipCommit(): Commit | null {
@@ -680,6 +684,7 @@ function renderList(): void {
   // Without lanes a colour per node would mean nothing.
   if (search) layout = { ...layout, colors: layout.colors.map(() => 0) }
   graphWidth = PAD_X * 2 + Math.max(1, layout.width) * COL_W
+  columnsEl.hidden = rows.length === 0
   if (rows.length === 0) {
     const text = !repo
       ? ''
@@ -717,7 +722,10 @@ function renderList(): void {
  */
 function drawGraph(): void {
   // Follow where the details actually are, not the selection: they stay put while closing.
-  const anchor = detailsEl.hidden ? undefined : (detailsEl.previousElementSibling as HTMLElement | null)?.dataset.hash
+  const anchor =
+    !detailsEl.hidden && detailsEl.parentElement === rowsEl
+      ? (detailsEl.previousElementSibling as HTMLElement | null)?.dataset.hash
+      : undefined
   const open = anchor ? rows.findIndex((c) => c.hash === anchor) : -1
   const extra = open >= 0 ? detailsEl.offsetHeight : 0
   const x = (col: number) => PAD_X + col * COL_W + COL_W / 2
@@ -768,15 +776,21 @@ function renderRow(commit: Commit, indent: number, color: number): HTMLElement {
   row.setAttribute('role', 'option')
   row.setAttribute('aria-selected', String(commit.hash === selected))
   row.title = `${isStash ? commit.refs[0].name : commit.shortHash} · ${commit.author} · ${new Date(commit.authoredAt).toLocaleString()}\n${commit.subject}${isStash ? '\nStashed changes: right-click to apply, pop or drop' : ''}`
-  row.append(...renderRefs(commit.refs, color))
+  const refs = renderRefs(commit.refs, color)
+  if (refs.length > 0) {
+    const badges = el('span', 'refs')
+    badges.append(...refs)
+    row.append(badges)
+  }
   row.append(fill(el('span', 'subject'), commit.subject))
   // The words matched in the body, not the subject: show the line that has them.
   if (commit.excerpt) row.append(fill(el('span', 'excerpt'), commit.excerpt))
-  row.append(
-    el('span', 'author', commit.author),
-    el('span', 'date', shortAge(commit.authoredAt)),
-    el('span', 'hash', commit.shortHash)
+  const date = el('span', 'date')
+  date.append(
+    el('span', 'date-relative', shortAge(commit.authoredAt)),
+    el('span', 'date-absolute', Number.isFinite(commit.authoredAt) ? historyDate.format(commit.authoredAt) : '')
   )
+  row.append(el('span', 'author', commit.author), el('span', 'hash', commit.shortHash), date)
   return row
 }
 
@@ -793,7 +807,7 @@ function renderWipRow(commit: Commit, indent: number): HTMLElement {
   if (status?.untracked) parts.push(`${status.untracked} untracked`)
   if (status?.conflicts) parts.push(`${status.conflicts} conflicted`)
   row.title = `${commit.subject}\n${parts.join(', ')}`
-  row.append(el('span', 'subject', commit.subject), el('span', 'author', parts.join(' · ')))
+  row.append(el('span', 'subject', commit.subject), el('span', 'worktree-counts', parts.join(' · ')))
   return row
 }
 
@@ -812,7 +826,8 @@ function renderRefs(refs: Ref[], color: number): HTMLElement[] {
     // Hidden remote branches still reach the menu (push goes to them), just not the badge.
     const shown = showRemotes ? remoteNames : []
     node.title = [ref.name, ...shown.map((r) => `${r}/${ref.name}`)].join(', ')
-    node.append(fill(el('span', 'name'), label))
+    const glyph = ref.kind === 'detached' || ref.kind === 'head' ? ICONS.check : ICONS[ref.kind]
+    node.append(icon(glyph), fill(el('span', 'name'), label))
     for (const remote of shown) node.append(el('span', 'remote', remote))
     badges.push(node)
   }
@@ -845,7 +860,7 @@ function shortAge(at: number): string {
 
 const rowOf = (hash: string) => rowsEl.querySelector<HTMLElement>(`.row[data-hash="${hash}"]`)
 
-/** Selects a commit (null closes the details); its details open in a row under it. */
+/** Selects a commit (null closes the details). */
 function select(hash: string | null): void {
   const changed = hash !== selected
   selected = hash
@@ -878,10 +893,36 @@ let detailsOpening = false
 /** The commit the details pane shows. A refresh re-creates the rows but keeps this content. */
 let detailsFor: string | null = null
 
-/** Puts the details right under the selected row, or folds them away; then redraws the lanes. */
+/** Docks the inspector in a wide panel; in the sidebar it unfolds under the selected row. */
 function placeDetails(): void {
   const row = selected ? rowOf(selected) : null
   if (selected && !row) selected = null // gone after a refresh (rebased, branch deleted)
+  if (dockDetails.matches) {
+    if (!row) {
+      hideDetails()
+      return
+    }
+    for (const running of detailsEl.getAnimations()) running.cancel()
+    if (detailsFor !== selected) {
+      detailsFor = selected
+      detailsEl.replaceChildren()
+    }
+    detailsOpening = false
+    detailsEl.style.height = ''
+    detailsEl.style.marginLeft = ''
+    detailsEl.classList.add('docked')
+    if (detailsEl.parentElement !== historyEl) historyEl.append(detailsEl)
+    detailsEl.hidden = false
+    drawGraph()
+    return
+  }
+  if (detailsEl.classList.contains('docked')) {
+    detailsEl.classList.remove('docked')
+    if (!row) {
+      hideDetails()
+      return
+    }
+  }
   if (row) {
     if (detailsEl.hidden || detailsFor !== selected) {
       detailsFor = selected
@@ -917,6 +958,7 @@ function hideDetails(): void {
   detailsFor = null
   detailsEl.style.height = ''
   detailsEl.hidden = true
+  if (detailsEl.parentElement !== historyEl) historyEl.append(detailsEl)
   detailsEl.replaceChildren()
   drawGraph()
 }
@@ -927,7 +969,7 @@ function morphDetails(render: () => void): void {
   detailsOpening = false
   detailsEl.style.height = ''
   render()
-  tweenHeight(detailsEl, from, detailsEl.offsetHeight)
+  if (!dockDetails.matches) tweenHeight(detailsEl, from, detailsEl.offsetHeight)
 }
 
 // ---- Commit details ------------------------------------------------------------------------
@@ -1011,6 +1053,8 @@ function renderWorktree(changes: WorktreeChanges): void {
 /** Top-right of the details: the row's actions (⋯) and close. */
 function detailsControls(): HTMLElement {
   const controls = el('div', 'details-controls')
+  const title = selected === WORKTREE ? 'Local Changes' : stashOf(selected) ? 'Stash' : 'Commit'
+  controls.append(el('span', 'details-title', title))
   const more = el('button', 'icon details-more')
   more.type = 'button'
   more.title = 'Actions (right-click a row or badge, or Shift+F10)'
@@ -1252,8 +1296,15 @@ function renderFiles(files: FileChange[], truncated: boolean, rev: string, merge
 
 // The details change height as they load, wrap or fold folders: keep the lanes in step.
 new ResizeObserver(() => {
-  if (!detailsEl.hidden) drawGraph()
+  if (!detailsEl.hidden && detailsEl.parentElement === rowsEl) drawGraph()
 }).observe(detailsEl)
+
+dockDetails.addEventListener('change', () => {
+  placeDetails()
+  const row = selected ? rowOf(selected) : null
+  row?.scrollIntoView({ block: 'nearest' })
+  maybeLoadMore()
+})
 
 function maybeLoadMore(): void {
   if (search) return // the list is the search's, not a page of the graph
@@ -1263,7 +1314,9 @@ function maybeLoadMore(): void {
 rowsEl.addEventListener('click', (event) => {
   const row = (event.target as Element).closest<HTMLElement>('.row')
   // Clicking the open commit again folds its details.
-  if (row?.dataset.hash) select(row.dataset.hash === selected ? null : row.dataset.hash)
+  if (!row?.dataset.hash) return
+  select(row.dataset.hash === selected ? null : row.dataset.hash)
+  if (selected && dockDetails.matches) row.scrollIntoView({ block: 'nearest' })
 })
 
 // Right-click: a badge opens its ref's menu, anywhere else on a row the commit's. It leaves the

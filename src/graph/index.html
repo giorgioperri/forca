@@ -36,12 +36,20 @@
     </div>
     <section class="banner" id="banner" role="status" hidden></section>
     <section class="message" id="message" hidden></section>
-    <main class="list" id="list" tabindex="0" aria-label="Commits">
-      <svg class="graph" id="graph" aria-hidden="true"></svg>
-      <div class="rows" id="rows" role="listbox" aria-label="Commits"></div>
-      <div class="more" id="more" hidden>Loading more…</div>
-    </main>
-    <section class="details" id="details" aria-label="Commit details" aria-live="polite" hidden></section>
+    <div class="history" id="history">
+      <div class="columns" id="columns" aria-hidden="true" hidden>
+        <span class="subject">Graph / Subject</span>
+        <span class="author">Author</span>
+        <span class="hash">SHA</span>
+        <span class="date">Date</span>
+      </div>
+      <main class="list" id="list" tabindex="0" aria-label="Commits">
+        <svg class="graph" id="graph" aria-hidden="true"></svg>
+        <div class="rows" id="rows" role="listbox" aria-label="Commits"></div>
+        <div class="more" id="more" hidden>Loading more…</div>
+      </main>
+      <section class="details" id="details" aria-label="Commit details" aria-live="polite" hidden></section>
+    </div>
     <script type="module" src="main.ts"></script>
   </body>
 </html>
