@@ -162,8 +162,11 @@ interface Guard {
  * something to say (or the guard always asks), then runs.
  */
 async function guarded(guard: Guard): Promise<boolean> {
+  const path = host.repoPath()
+  if (!path) return false
   const draft = guard.build(defaults(guard.fields))
   const warnings = changesWorktree(draft) ? await worktreeWarnings(draft) : []
+  if (host.repoPath() !== path) return false
   // worktreeWarnings has just re-read the status.
   const status = host.status()
   const dirty = status ? status.staged + status.unstaged + status.untracked : 0
@@ -193,12 +196,12 @@ async function guarded(guard: Guard): Promise<boolean> {
         return command && before ? `${before} && ${command}` : command
       }
     })
-    if (!answer) return false
+    if (!answer || host.repoPath() !== path) return false
     values = answer
   }
   if (stashFirst && values[STASH_FIRST]) {
     const stashed = await perform(stashFirst, { busy: 'Stashing the changes…', done: 'Stashed the uncommitted changes' })
-    if (!stashed) return false
+    if (!stashed || host.repoPath() !== path) return false
   }
   return perform(guard.build(values), guard.labels(values))
 }
@@ -326,6 +329,51 @@ function checkoutFlow(name: string): Promise<boolean> {
     build: () => ({ kind: 'checkout', branch: name }),
     labels: () => ({ busy: `Checking out ${name}…`, done: `Checked out ${name}` })
   })
+}
+
+function checkoutCommitFlow(hash: string): Promise<boolean> {
+  return guarded({
+    title: `Check out ${short(hash)}`,
+    text: 'HEAD will point at this commit, not at a branch ("detached"). New commits here belong to no branch until you create one.',
+    confirm: 'Check out',
+    always: true,
+    offerStash: `Before checking out ${short(hash)}`,
+    build: () => ({ kind: 'checkoutDetached', hash }),
+    labels: () => ({ busy: `Checking out ${short(hash)}…`, done: `Checked out ${short(hash)}` })
+  })
+}
+
+/** Checks out the branch named by the row or badge, falling back to a detached commit. */
+export async function checkoutRow(commit: Commit, at: { x: number; y: number }, explicit?: Ref, options?: MenuOptions): Promise<void> {
+  const path = host.repoPath()
+  const status = host.status() ?? await host.loadStatus()
+  if (!path || path !== host.repoPath() || !status) return
+  const stopped = stoppedOperation()
+  if (stopped) {
+    toast({ tone: 'warning', title: 'Cannot check out', detail: stopped })
+    return
+  }
+  const isBranch = (ref: Ref) => ref.kind === 'head' || ref.kind === 'branch'
+  const locals = commit.refs.filter(isBranch)
+  const remotes = commit.refs.filter((ref) => ref.kind === 'remote' && splitRemote(ref.name, status.remotes))
+  const targets = explicit && (isBranch(explicit) || explicit.kind === 'remote')
+    ? [explicit]
+    : locals.length > 0 ? locals : remotes
+  const run = (ref: Ref) => {
+    if (host.repoPath() !== path) return
+    if (ref.kind === 'remote') void checkoutRemoteFlow(ref.name, status.remotes)
+    else if (ref.name !== status.branch) void checkoutFlow(ref.name)
+  }
+  if (targets.length === 1) {
+    run(targets[0])
+  } else if (targets.length > 1) {
+    openMenu([
+      { heading: 'Check out branch' },
+      ...targets.map((ref) => ({ label: ref.name, checked: ref.name === status.branch, run: () => run(ref) }))
+    ], at, options)
+  } else if (commit.hash !== status.head || status.branch) {
+    void checkoutCommitFlow(commit.hash)
+  }
 }
 
 function checkoutTagFlow(name: string): Promise<boolean> {
@@ -456,16 +504,7 @@ export function commitMenu(commit: Commit, at: { x: number; y: number }, options
     {
       label: 'Check out this commit…',
       disabled: stopped || (isHead && !current ? 'Already checked out' : false),
-      run: () =>
-        void guarded({
-          title: `Check out ${short(commit.hash)}`,
-          text: 'HEAD will point at this commit, not at a branch ("detached"). New commits here belong to no branch until you create one.',
-          confirm: 'Check out',
-          always: true,
-          offerStash: `Before checking out ${short(commit.hash)}`,
-          build: () => ({ kind: 'checkoutDetached', hash: commit.hash }),
-          labels: () => ({ busy: `Checking out ${short(commit.hash)}…`, done: `Checked out ${short(commit.hash)}` })
-        })
+      run: () => void checkoutCommitFlow(commit.hash)
     },
     'separator',
     {
@@ -677,6 +716,20 @@ async function deleteBranchFlow(name: string, twins: string[]): Promise<void> {
   }
 }
 
+function checkoutRemoteFlow(fullName: string, remotes: readonly string[]): Promise<boolean> {
+  const split = splitRemote(fullName, remotes)
+  if (!split) return Promise.resolve(false)
+  return guarded({
+    title: `Check out ${fullName}`,
+    text: `Creates a local branch that tracks ${fullName}.`,
+    confirm: 'Check out',
+    offerStash: `Before switching to ${split.branch}`,
+    fields: [{ kind: 'text', id: 'local', label: 'Local branch name', value: split.branch, validate: refNameCheck('branch') }],
+    build: (v) => ({ kind: 'checkoutRemote', remoteBranch: fullName, local: String(v.local).trim() }),
+    labels: (v) => ({ busy: `Checking out ${fullName}…`, done: `Checked out ${String(v.local).trim()}` })
+  })
+}
+
 function remoteBranchEntries(fullName: string, status: RepoStatus): MenuEntry[] {
   const split = splitRemote(fullName, status.remotes)
   const current = status.branch
@@ -687,16 +740,7 @@ function remoteBranchEntries(fullName: string, status: RepoStatus): MenuEntry[] 
     entries.push({
       label: 'Check out as local branch…',
       disabled: stopped,
-      run: () =>
-        void guarded({
-          title: `Check out ${fullName}`,
-          text: `Creates a local branch that tracks ${fullName}.`,
-          confirm: 'Check out',
-          offerStash: `Before switching to ${split.branch}`,
-          fields: [{ kind: 'text', id: 'local', label: 'Local branch name', value: split.branch, validate: refNameCheck('branch') }],
-          build: (v) => ({ kind: 'checkoutRemote', remoteBranch: fullName, local: String(v.local).trim() }),
-          labels: (v) => ({ busy: `Checking out ${fullName}…`, done: `Checked out ${String(v.local).trim()}` })
-        })
+      run: () => void checkoutRemoteFlow(fullName, status.remotes)
     })
   }
   entries.push(

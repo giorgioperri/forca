@@ -169,8 +169,16 @@ button {
   transition: transform 140ms ease-out;
 }
 
-.branch[aria-expanded='true'] svg {
+.branch[aria-expanded='true'] svg:last-child {
   transform: rotate(180deg);
+}
+
+.branch .current-branch-icon,
+.ref .current-branch-icon,
+.ref-link .current-branch-icon {
+  width: 13px;
+  height: 13px;
+  opacity: 1;
 }
 
 .icon {
@@ -659,6 +667,35 @@ button {
 
 /* ---- Commit inspector: docked below history, inline in the narrow sidebar ---- */
 
+.inspector-splitter {
+  position: relative;
+  flex: 0 0 8px;
+  border-block: 1px solid var(--border);
+  background: var(--chrome);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.inspector-splitter::after {
+  position: absolute;
+  top: 2px;
+  left: calc(50% - 12px);
+  width: 24px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--muted);
+  content: '';
+}
+
+.inspector-splitter:is(:hover, :focus-visible, .dragging) {
+  background: var(--selected);
+}
+
+.inspector-splitter:is(:hover, :focus-visible, .dragging)::after {
+  background: var(--selected-fg);
+}
+
 .details {
   position: relative;
   container-type: inline-size;
@@ -672,11 +709,10 @@ button {
 
 .details.docked {
   flex: none;
-  height: clamp(152px, 38vh, 360px);
+  height: var(--inspector-height, 38vh);
   max-height: none;
   padding: 0;
-  border-top-color: var(--border);
-  border-bottom: 0;
+  border-block: 0;
   background: var(--bg);
 }
 

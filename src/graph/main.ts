@@ -22,10 +22,11 @@ import type {
   WorktreeChanges,
   WorktreeLoad
 } from '../types.ts'
-import { commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
+import { checkoutRow, commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
 import { createDiffView } from './diffview.ts'
-import { el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
+import { currentBranchIcon, el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
 import { orca } from './frame.ts'
+import { initInspectorResize } from './inspector-resize.ts'
 import { openMenu, toast, tooltip, type MenuEntry } from './overlay.ts'
 
 const PAGE = 200
@@ -65,6 +66,7 @@ const graphEl = $<SVGSVGElement>('graph')
 const rowsEl = $<HTMLElement>('rows')
 const moreEl = $<HTMLElement>('more')
 const detailsEl = $<HTMLElement>('details')
+const inspectorSplitter = $<HTMLElement>('inspector-splitter')
 const bannerEl = $<HTMLElement>('banner')
 const refNavEl = $<HTMLElement>('ref-nav')
 const refFilterEl = $<HTMLInputElement>('ref-filter')
@@ -76,6 +78,9 @@ const refGroups = {
   remote: $<HTMLElement>('remote-refs'),
   tag: $<HTMLElement>('tag-refs')
 }
+const headerCheck = currentBranchIcon()
+branchEl.prepend(headerCheck)
+const syncInspectorSize = initInspectorResize(historyEl, columnsEl, inspectorSplitter, detailsEl)
 
 let repo: RepoInfo | null = null
 /** Commits loaded so far, in `git log` order; paging counts these. */
@@ -361,9 +366,9 @@ function renderRefNav(): void {
     const button = el('button', isCurrent ? 'ref-link current' : 'ref-link')
     button.type = 'button'
     button.title = isCurrent ? `${ref.name} (checked out)` : ref.name
-    const glyph = ref.kind === 'remote' && isGitHubRef(ref.name)
-      ? githubIcon()
-      : icon(isCurrent ? ICONS.check : ICONS[ref.kind])
+    const glyph = isCurrent
+      ? currentBranchIcon()
+      : ref.kind === 'remote' && isGitHubRef(ref.name) ? githubIcon() : icon(ICONS[ref.kind])
     button.append(glyph, el('span', '', ref.name))
     button.addEventListener('click', () => void showInGraph(ref.hash))
     entries[ref.kind].push(button)
@@ -699,6 +704,7 @@ function renderHeader(): void {
   // Shown on a detached HEAD too: the dropdown is the way back to a branch.
   branchEl.hidden = !repo
   branchEl.classList.toggle('detached', Boolean(repo && !repo.branch))
+  headerCheck.style.display = repo?.branch ? '' : 'none'
   const tag = repo?.branch ? undefined : detachedTag()
   branchNameEl.textContent = repo?.branch ?? tag ?? 'detached'
   branchEl.setAttribute(
@@ -947,10 +953,13 @@ function renderRefs(refs: Ref[], color: number): HTMLElement[] {
     node.style.color = laneColor(color)
     // Hidden remote branches still reach the menu (push goes to them), just not the badge.
     const shown = showRemotes ? remoteNames : []
-    node.title = [ref.name, ...shown.map((r) => `${r}/${ref.name}`)].join(', ')
-    const glyph = ref.kind === 'detached' || ref.kind === 'head' ? ICONS.check : ICONS[ref.kind]
+    const title = ref.kind === 'head' ? `${ref.name} (checked out)` : ref.name
+    node.title = [title, ...shown.map((r) => `${r}/${ref.name}`)].join(', ')
     const remoteGitHub = ref.kind === 'remote' && isGitHubRef(ref.name)
-    node.append(remoteGitHub ? githubIcon() : icon(glyph), fill(el('span', 'name'), label))
+    const glyph = ref.kind === 'head'
+      ? currentBranchIcon()
+      : remoteGitHub ? githubIcon() : icon(ref.kind === 'detached' ? ICONS.locate : ICONS[ref.kind])
+    node.append(glyph, fill(el('span', 'name'), label))
     for (const remote of shown) {
       const suffix = el('span', 'remote')
       if (repo?.githubRemotes?.includes(remote)) suffix.append(githubIcon())
@@ -1046,9 +1055,12 @@ function placeDetails(): void {
     detailsEl.classList.add('docked')
     if (detailsEl.parentElement !== historyEl) historyEl.append(detailsEl)
     detailsEl.hidden = false
+    inspectorSplitter.hidden = false
+    syncInspectorSize()
     drawGraph()
     return
   }
+  inspectorSplitter.hidden = true
   if (detailsEl.classList.contains('docked')) {
     detailsEl.classList.remove('docked')
     if (!row) {
@@ -1091,6 +1103,7 @@ function hideDetails(): void {
   detailsFor = null
   detailsEl.style.height = ''
   detailsEl.hidden = true
+  inspectorSplitter.hidden = true
   if (detailsEl.parentElement !== historyEl) historyEl.append(detailsEl)
   detailsEl.replaceChildren()
   drawGraph()
@@ -1458,10 +1471,21 @@ function maybeLoadMore(): void {
 rowsEl.addEventListener('click', (event) => {
   const row = (event.target as Element).closest<HTMLElement>('.row')
   // The docked inspector stays put; in the sidebar, clicking again folds the inline details.
-  if (!row?.dataset.hash) return
+  if (!row?.dataset.hash || event.detail > 1) return
   ++jumpSeq
   select(row.dataset.hash === selected && !dockDetails.matches ? null : row.dataset.hash)
   if (selected && dockDetails.matches) row.scrollIntoView({ block: 'nearest' })
+})
+
+rowsEl.addEventListener('dblclick', (event) => {
+  const target = event.target as Element
+  const row = target.closest<HTMLElement>('.row')
+  const commit = commitOf(row?.dataset.hash)
+  if (!commit || stashOf(commit.hash)) return
+  event.preventDefault()
+  const badge = target.closest('.ref')
+  const explicit = badge ? badgeRefs.get(badge)?.ref : undefined
+  void checkoutRow(commit, { x: event.clientX, y: event.clientY }, explicit, { returnFocus: listEl })
 })
 
 // Right-click: a badge opens its ref's menu, anywhere else on a row the commit's. It leaves the

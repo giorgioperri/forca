@@ -33,6 +33,15 @@ export function githubIcon(): SVGSVGElement {
   return node
 }
 
+export function currentBranchIcon(): SVGSVGElement {
+  const node = svg('svg', { viewBox: '0 0 16 16', class: 'current-branch-icon', 'aria-hidden': 'true' })
+  node.append(
+    svg('circle', { cx: 8, cy: 8, r: 7, fill: '#176d46', stroke: '#68c890', 'stroke-width': 1 }),
+    svg('path', { d: 'M4.5 8l2.25 2.25L11.5 5.5', fill: 'none', stroke: '#fff', 'stroke-width': 1.7 })
+  )
+  return node
+}
+
 export const ICONS = {
   close: 'M4 4l8 8M12 4l-8 8',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
