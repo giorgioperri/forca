@@ -610,7 +610,7 @@ button {
   background: color-mix(in srgb, currentColor 16%, var(--bg));
 }
 
-.ref :is(.name, .remote) {
+.ref :is(.name, .remote-name) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -625,9 +625,19 @@ button {
 }
 
 .ref .remote {
-  max-width: 48px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 60px;
   color: var(--muted);
-  font-style: italic;
+}
+
+.ref .github-icon,
+.ref-link .github-icon {
+  color: var(--fg);
+  fill: currentColor;
+  stroke: none;
 }
 
 .ref.tag {
@@ -640,11 +650,6 @@ button {
 
 .ref.stash .name {
   color: var(--muted);
-}
-
-.ref.remote-only .name {
-  color: var(--muted);
-  font-style: italic;
 }
 
 .more {

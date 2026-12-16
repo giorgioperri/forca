@@ -180,6 +180,18 @@ export async function remoteNames(cwd: string): Promise<string[]> {
   return (await git(cwd, ['remote'])).split(/\r?\n/).filter(Boolean)
 }
 
+export async function readGitHubRemotes(cwd: string, names: string[], signal?: AbortSignal): Promise<string[]> {
+  const matches = await Promise.all(names.map(async (name) => {
+    // get-url resolves Git's insteadOf rules, including SSH shortcuts for GitHub.
+    const url = (await git(cwd, ['remote', 'get-url', '--', name], signal).catch(() => '')).trim()
+    const host = url.includes('://')
+      ? URL.parse(url)?.hostname
+      : /^(?:[^@/:]+@)?([^/:]+):[^/]/.exec(url)?.[1]
+    return /^(?:ssh\.)?github\.com$/i.test(host ?? '') ? name : null
+  }))
+  return matches.filter((name): name is string => name !== null)
+}
+
 const STASH_FORMAT = ['%H', '%P', '%ct', '%gs'].join('%x1f') + '%x1e'
 
 /** Parses `git log -g --format=STASH_FORMAT refs/stash`: one record per stash, newest first. */

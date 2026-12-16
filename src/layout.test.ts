@@ -1,7 +1,7 @@
 // node --test src/layout.test.ts   (Node >= 22.18 strips the types itself)
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { edgePath, layoutGraph, type LayoutCommit } from './layout.ts'
+import { edgePath, layoutGraph, rightmostLanes, type LayoutCommit } from './layout.ts'
 
 const c = (hash: string, ...parents: string[]): LayoutCommit => ({ hash, parents })
 
@@ -33,6 +33,12 @@ test('two branch tips get separate lanes and meet at their common parent', () =>
   const layout = layoutGraph([c('x', 'base'), c('y', 'base'), c('base')])
   assert.deepEqual(layout.cols, [0, 1, 0])
   assert.equal(layout.edges.filter((e) => e.toRow === 2).length, 2)
+})
+
+test('label space grows for active merge lanes and shrinks after they join', () => {
+  const layout = layoutGraph([c('tip', 'next'), c('next', 'merge'), c('merge', 'main', 'branch'),
+    c('branch', 'join'), c('main', 'join'), c('join', 'root'), c('root')])
+  assert.deepEqual(rightmostLanes(layout), [0, 0, 1, 1, 1, 1, 0])
 })
 
 test('a parent past the loaded page runs off the bottom in its lane', () => {

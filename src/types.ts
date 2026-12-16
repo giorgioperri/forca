@@ -196,6 +196,8 @@ export interface RepoInfo {
   name: string
   branch: string | null
   gitVersion: string
+  /** Remote names only; URLs can carry credentials and stay in the worker. */
+  githubRemotes?: string[]
 }
 
 export type GraphLoad =

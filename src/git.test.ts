@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parsePatch } from './diff.ts'
-import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
+import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readGitHubRemotes, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
 
 const Z = '0000000000000000000000000000000000000000'
 const raw = (status: string) => `:100644 100644 ${Z} ${Z} ${status}`
@@ -187,6 +187,23 @@ test('readRefList reads local branches with their worktree, and tags', async () 
 
     await run('switch', '-q', '--detach', 'refs/tags/v1.0') // what checkoutTag runs
     assert.equal((await run('rev-parse', '--abbrev-ref', 'HEAD')).trim(), 'HEAD')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('GitHub remote badges use the resolved hostname and return names only', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'finline-github-'))
+  try {
+    const run = (...args: string[]) => git(dir, args)
+    await run('init', '-q')
+    await run('remote', 'add', 'origin', 'git@github.com:owner/repo.git')
+    await run('remote', 'add', 'ssh', 'ssh://git@ssh.github.com:443/owner/repo.git')
+    await run('remote', 'add', 'alias', 'gh:owner/repo.git')
+    await run('config', 'url.https://github.com/.insteadOf', 'gh:')
+    await run('remote', 'add', 'other', 'https://github.com@elsewhere.example/owner/repo.git')
+    await run('remote', 'add', 'local', '/tmp/github.com/repo.git')
+    assert.deepEqual(await readGitHubRemotes(dir, ['origin', 'ssh', 'alias', 'other', 'local', 'missing']), ['origin', 'ssh', 'alias'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

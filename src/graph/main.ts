@@ -1,7 +1,7 @@
 // Finline graph panel: an isolated HTML frame that draws the commit graph in SVG beside the
 // commit list. It talks to the worker with orca.plugin.request and refreshes when the worker
 // posts `repo.changed` or Orca reports `workspace.changed`. Git actions live in actions.ts.
-import { edgePath, layoutGraph, type Layout } from '../layout.ts'
+import { edgePath, layoutGraph, rightmostLanes, type Layout } from '../layout.ts'
 import { hasAllTerms, searchTerms, splitMarks } from '../search.ts'
 import { WORKTREE_REV } from '../target.ts'
 import type {
@@ -24,7 +24,7 @@ import type {
 } from '../types.ts'
 import { commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
 import { createDiffView } from './diffview.ts'
-import { el, icon, ICONS, moving, svg } from './dom.ts'
+import { el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
 import { orca } from './frame.ts'
 import { openMenu, toast, tooltip, type MenuEntry } from './overlay.ts'
 
@@ -33,6 +33,7 @@ const PAGE = 200
 const MAX_PAGE = 1000
 const ROW_H = 22
 const PAD_X = 5
+const LABEL_OFFSET = 10 // measured from the center of the rightmost occupied lane
 const NODE_R = 2.5
 const LANE_COLORS = 8
 const historyDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
@@ -360,7 +361,10 @@ function renderRefNav(): void {
     const button = el('button', isCurrent ? 'ref-link current' : 'ref-link')
     button.type = 'button'
     button.title = isCurrent ? `${ref.name} (checked out)` : ref.name
-    button.append(icon(isCurrent ? ICONS.check : ICONS[ref.kind]), el('span', '', ref.name))
+    const glyph = ref.kind === 'remote' && isGitHubRef(ref.name)
+      ? githubIcon()
+      : icon(isCurrent ? ICONS.check : ICONS[ref.kind])
+    button.append(glyph, el('span', '', ref.name))
     button.addEventListener('click', () => void showInGraph(ref.hash))
     entries[ref.kind].push(button)
   }
@@ -474,8 +478,9 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
   }
   if (result.resolvedBy.startsWith('pinned')) await pin(result.repo.path) // new terminals inherit it
   const switched = repo?.path !== result.repo.path
+  const previousHosts = repo?.githubRemotes
   const shown = new Set(switched ? [] : commits.map((c) => c.hash))
-  repo = result.repo
+  repo = append && !switched ? { ...result.repo, githubRemotes: previousHosts } : result.repo
   commits = append ? commits.concat(result.commits) : result.commits
   stashes = result.stashes ?? []
   hasMore = result.hasMore
@@ -493,6 +498,7 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
   renderHeader()
   renderList()
   if (!append) {
+    if (navTargets && previousHosts?.join('\n') !== repo.githubRemotes?.join('\n')) renderRefNav()
     selectDefaultCommit()
     void loadRefNav()
     animateArrivals(shown)
@@ -733,6 +739,8 @@ function replay(node: Element, cls: string): void {
 
 let layout: Layout = layoutGraph([])
 let graphWidth = 0
+let laneStep = 10
+const laneX = (col: number) => PAD_X + (col + 0.5) * laneStep
 let nodeEls: SVGCircleElement[] = []
 let hotRow = -1
 
@@ -791,7 +799,8 @@ function renderList(): void {
   if (search) layout = { ...layout, colors: layout.colors.map(() => 0) }
   const lanes = Math.max(1, layout.width)
   // Fit the usual range of histories into a compact gutter; keep dense lanes individually visible.
-  graphWidth = PAD_X * 2 + lanes * Math.max(6, Math.min(10, 104 / lanes))
+  laneStep = Math.max(6, Math.min(10, 104 / lanes))
+  graphWidth = PAD_X * 2 + lanes * laneStep
   columnsEl.hidden = rows.length === 0
   if (rows.length === 0) {
     const text = !repo
@@ -813,11 +822,11 @@ function renderList(): void {
     }
     rowsEl.replaceChildren(text ? empty : '')
   } else {
-    rowsEl.replaceChildren(
-      ...rows.map((commit, row) =>
-        commit.hash === WORKTREE ? renderWipRow(commit, graphWidth) : renderRow(commit, graphWidth, layout.colors[row])
-      )
-    )
+    const rowLanes = rightmostLanes(layout)
+    rowsEl.replaceChildren(...rows.map((commit, row) => {
+      const indent = laneX(rowLanes[row]) + LABEL_OFFSET
+      return commit.hash === WORKTREE ? renderWipRow(commit, indent) : renderRow(commit, indent, layout.colors[row])
+    }))
   }
   if (search) moreEl.hidden = true // no paging while a search lists its results; loadMore shows it again
   if (search?.truncated && rows.length > 0) rowsEl.append(el('div', 'empty', 'Only the newest matches are listed: add a word to narrow it.'))
@@ -836,8 +845,6 @@ function drawGraph(): void {
       : undefined
   const open = anchor ? rows.findIndex((c) => c.hash === anchor) : -1
   const extra = open >= 0 ? detailsEl.offsetHeight : 0
-  const step = (graphWidth - PAD_X * 2) / Math.max(1, layout.width)
-  const x = (col: number) => PAD_X + (col + 0.5) * step
   const y = (row: number) => row * ROW_H + ROW_H / 2 + (open >= 0 && row > open ? extra : 0)
 
   graphEl.setAttribute('width', String(graphWidth))
@@ -845,7 +852,7 @@ function drawGraph(): void {
   // Rows that are not commits of the history hang from it on a dashed line.
   const aside = rows.map((c) => c.hash === WORKTREE || c.refs[0]?.kind === 'stash')
   const paths = layout.edges.map((edge) => {
-    const path = svg('path', { d: edgePath(edge, x, y, ROW_H), stroke: laneColor(edge.color) })
+    const path = svg('path', { d: edgePath(edge, laneX, y, ROW_H), stroke: laneColor(edge.color) })
     if (aside[edge.fromRow]) path.classList.add('wip')
     return path
   })
@@ -853,7 +860,7 @@ function drawGraph(): void {
     const isHead = commit.refs.some((r) => r.kind === 'head' || r.kind === 'detached')
     const isMerge = commit.parents.length > 1
     const node = svg('circle', {
-      cx: x(layout.cols[row]),
+      cx: laneX(layout.cols[row]),
       cy: y(row),
       r: isHead || isMerge ? NODE_R + 1 : NODE_R,
       fill: laneColor(layout.colors[row]),
@@ -925,6 +932,10 @@ function renderWipRow(commit: Commit, indent: number): HTMLElement {
 /** What a badge stands for, so right-clicking it opens that ref's menu. */
 const badgeRefs = new WeakMap<Element, { ref: Ref; remotes: string[] }>()
 
+function isGitHubRef(name: string): boolean {
+  return repo?.githubRemotes?.some((remote) => name.startsWith(`${remote}/`)) ?? false
+}
+
 /** Local branches absorb their same-named remote copies on the same commit: `main · origin`. */
 function renderRefs(refs: Ref[], color: number): HTMLElement[] {
   const remotes = refs.filter((r) => r.kind === 'remote')
@@ -938,8 +949,14 @@ function renderRefs(refs: Ref[], color: number): HTMLElement[] {
     const shown = showRemotes ? remoteNames : []
     node.title = [ref.name, ...shown.map((r) => `${r}/${ref.name}`)].join(', ')
     const glyph = ref.kind === 'detached' || ref.kind === 'head' ? ICONS.check : ICONS[ref.kind]
-    node.append(icon(glyph), fill(el('span', 'name'), label))
-    for (const remote of shown) node.append(el('span', 'remote', remote))
+    const remoteGitHub = ref.kind === 'remote' && isGitHubRef(ref.name)
+    node.append(remoteGitHub ? githubIcon() : icon(glyph), fill(el('span', 'name'), label))
+    for (const remote of shown) {
+      const suffix = el('span', 'remote')
+      if (repo?.githubRemotes?.includes(remote)) suffix.append(githubIcon())
+      suffix.append(el('span', 'remote-name', remote))
+      node.append(suffix)
+    }
     badges.push(node)
   }
   for (const ref of refs) {
@@ -1475,7 +1492,7 @@ function openSelectedMenu(anchor?: Element): void {
   const row = selected ? rowOf(selected) : null
   if (!row) return
   const box = (anchor ?? row).getBoundingClientRect()
-  const at = { x: anchor ? box.right - 4 : box.left + graphWidth, y: box.bottom }
+  const at = { x: anchor ? box.right - 4 : box.left + Number.parseFloat(row.style.paddingLeft), y: box.bottom }
   if (stash) stashMenu(stash, at, { returnFocus: listEl })
   else if (commit) commitMenu(commit, at, { returnFocus: listEl })
   else if (selected === WORKTREE) worktreeMenu(at, { returnFocus: listEl })

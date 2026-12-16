@@ -13,6 +13,7 @@ import {
   readCommitDetails,
   readCommits,
   readFileDiff,
+  readGitHubRemotes,
   readRefList,
   readRefTargets,
   readStashes,
@@ -261,10 +262,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     const from = Math.max(0, skip ?? 0)
     try {
       const remotes = await remoteNames(resolved.path)
-      const [version, branch, stashes, page] = await Promise.all([
+      const [version, branch, stashes, githubRemotes, page] = await Promise.all([
         gitVersion(resolved.path),
         currentBranch(resolved.path),
         readStashes(resolved.path, MAX_STASHES, signal),
+        from === 0 ? readGitHubRemotes(resolved.path, remotes, signal) : undefined,
         // One extra tells us whether another page exists.
         readCommits(resolved.path, { skip: from, limit: max + 1, remotes, showRemotes: showRemotes !== false }, signal)
       ])
@@ -272,7 +274,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       served.add(resolved.path)
       return {
         ok: true,
-        repo: { path: resolved.path, name: basename(resolved.path), branch, gitVersion: version },
+        repo: { path: resolved.path, name: basename(resolved.path), branch, gitVersion: version, ...(githubRemotes ? { githubRemotes } : {}) },
         commits: page.slice(0, max),
         stashes,
         skip: from,

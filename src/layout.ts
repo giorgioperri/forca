@@ -151,6 +151,37 @@ export function layoutGraph(commits: readonly LayoutCommit[], longEdge = LONG_ED
   return { cols, colors, edges, width }
 }
 
+/** Rightmost node or line on each row, including bends that cross a neighboring row. */
+export function rightmostLanes({ cols, edges }: Layout): number[] {
+  const rightmost = cols.slice()
+  const starts: Edge[][] = Array.from({ length: cols.length }, () => [])
+  for (const edge of edges) {
+    starts[edge.fromRow].push(edge)
+    if (edge.cut === 'in') {
+      rightmost[edge.fromRow] = Math.max(rightmost[edge.fromRow], edge.toCol)
+    }
+    if (edge.cut) continue
+    // The SVG turns toward the lane over one row at either end of an edge.
+    const after = edge.fromRow + 1
+    const before = edge.toRow - 1
+    if (after < cols.length) rightmost[after] = Math.max(rightmost[after], edge.fromCol)
+    if (edge.toRow < cols.length) rightmost[before] = Math.max(rightmost[before], edge.toCol)
+  }
+
+  const ends: number[] = []
+  let active = -1
+  for (let row = 0; row < cols.length; row++) {
+    for (const edge of starts[row]) {
+      const lane = !edge.cut && edge.toRow === row + 1 ? Math.max(edge.fromCol, edge.toCol) : edge.lane
+      ends[lane] = Math.max(ends[lane] ?? -1, edge.toRow)
+      active = Math.max(active, lane)
+    }
+    while (active >= 0 && (ends[active] ?? -1) < row) active--
+    rightmost[row] = Math.max(rightmost[row], active)
+  }
+  return rightmost
+}
+
 /**
  * SVG path for an edge. `x(col)` and `y(row)` give node centres. The edge leaves its node,
  * bends into its lane within one row, runs straight, and bends into the parent in the last row.
