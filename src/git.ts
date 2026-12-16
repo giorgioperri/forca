@@ -369,8 +369,11 @@ export async function searchCommits(
   // The current branch's history is what HEAD reaches, detached or not.
   const scope = opts.scope === 'branch' ? ['HEAD'] : logScope(showRemotes)
   const prefix = hashPrefix(terms)
-  const [byHash, byMessage, decorated] = await Promise.all([
-    prefix ? commitByHash(cwd, prefix, { ...opts, showRemotes }, signal) : null,
+  if (prefix) {
+    const commit = await commitByHash(cwd, prefix, { ...opts, showRemotes }, signal)
+    if (commit) return { commits: [commit], truncated: false }
+  }
+  const [byMessage, decorated] = await Promise.all([
     git(
       cwd,
       // -F: the words are text, not patterns. --all-match: every word, not any.
@@ -389,10 +392,7 @@ export async function searchCommits(
     if (!found.has(commit.hash) && names.some((ref) => hasAllTerms(ref.name, terms))) found.set(commit.hash, commit)
   }
   const commits = [...found.values()].sort((a, b) => b.authoredAt - a.authoredAt)
-  // The commit the query names by hash comes first, whatever its date.
-  if (byHash) commits.unshift(found.get(byHash.hash) ?? byHash)
-  const unique = byHash ? commits.filter((c, i) => i === 0 || c.hash !== byHash.hash) : commits
-  return { commits: unique.slice(0, opts.limit), truncated: unique.length > opts.limit }
+  return { commits: commits.slice(0, opts.limit), truncated: commits.length > opts.limit }
 }
 
 /**

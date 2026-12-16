@@ -236,7 +236,7 @@ test('search finds commits by subject, body and branch name, and remote branches
     await run('config', 'user.email', 'test@example.com')
     await run('config', 'user.name', 'Test')
     const first = await commit('a', 'Add the Parser')
-    const second = await commit('b', 'Tidy up', 'Nothing much.\nThe parser keeps its lanes straight.')
+    const second = await commit('b', 'Tidy up', 'Nothing much.\nThe parser keeps its lanes straight.\nUpdated in 2024.')
     await run('branch', 'feature/parser-rewrite')
     const third = await commit('c', 'Unrelated work')
     await run('switch', '-q', '-c', 'side', first)
@@ -264,9 +264,11 @@ test('search finds commits by subject, body and branch name, and remote branches
     // Only what HEAD (main) reaches.
     assert.deepEqual(await hashes(['parser'], { scope: 'branch' }), [first, second].sort())
     assert.deepEqual(await hashes(['rewrite'], { scope: 'branch' }), [second])
+    assert.deepEqual(await hashes(['2024']), [second]) // a hex-looking word still works as text
 
     // A lone hex word also finds the commit whose hash starts with it, first whatever its date.
     assert.equal((await searchCommits(dir, [first.slice(0, 7)], opts)).commits[0].hash, first)
+    assert.deepEqual(await hashes([first]), [first])
     assert.deepEqual(await hashes([away.slice(0, 8)]), [away])
     assert.deepEqual(await hashes([away.slice(0, 8)], { showRemotes: false }), [])
     assert.deepEqual(await hashes([away.slice(0, 8)], { scope: 'branch' }), [])
@@ -277,6 +279,27 @@ test('search finds commits by subject, body and branch name, and remote branches
     assert.ok(all.some((c) => c.hash === away))
     assert.ok(!local.some((c) => c.hash === away))
     assert.equal(local.length, 3)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('search resolves a full SHA-256 and an abbreviated SHA-256 in a real repository', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'finline-sha256-'))
+  try {
+    const run = (...args: string[]) => git(dir, args)
+    await run('init', '-q', '--object-format=sha256')
+    await run('config', 'user.email', 'test@example.com')
+    await run('config', 'user.name', 'Test')
+    await run('commit', '-q', '--allow-empty', '-m', 'Earlier commit')
+    const hash = (await run('rev-parse', 'HEAD')).trim()
+    await run('commit', '-q', '--allow-empty', '-m', 'Newer commit')
+    assert.equal(hash.length, 64)
+    for (const term of [hash, hash.slice(0, 6)]) {
+      const result = await searchCommits(dir, [term], { limit: 1, remotes: [] })
+      assert.deepEqual(result.commits.map((commit) => commit.hash), [hash])
+      assert.equal(result.truncated, false)
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

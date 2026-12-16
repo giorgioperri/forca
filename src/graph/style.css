@@ -603,6 +603,10 @@ button {
   .hash {
     display: none;
   }
+
+  .row .sha-match {
+    display: inline;
+  }
 }
 
 .refs {
@@ -734,22 +738,28 @@ button {
   container-type: inline-size;
   max-height: min(60vh, 420px);
   overflow: auto;
-  padding: 8px 36px 8px 8px;
+  padding: 0;
   border-top: 1px solid var(--surface-line);
   border-bottom: 1px solid var(--surface-line);
   background: var(--surface-1);
 }
 
 .details.docked {
+  display: flex;
+  flex-direction: column;
   flex: none;
   height: var(--inspector-height, 38vh);
   max-height: none;
-  padding: 0;
+  overflow: hidden;
   border-block: 0;
   background: var(--bg);
 }
 
 .details.docked .details-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 0;
   align-items: stretch;
@@ -775,36 +785,161 @@ button {
   border-left: 1px solid var(--surface-line);
 }
 
-.details.docked .details-controls {
+.details-controls {
   position: sticky;
   z-index: 1;
-  inset: 0 0 auto;
-  flex-direction: row;
+  top: 0;
+  display: flex;
+  flex: none;
   align-items: center;
-  padding: 2px 8px 2px 12px;
+  gap: 2px;
+  padding: 3px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--chrome);
 }
 
-.details-title {
-  display: none;
+.details-controls .icon {
+  flex: none;
 }
 
-.details.docked .details-title {
-  display: block;
+.details-tabs {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+
+.details-tab {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
   font-weight: 600;
 }
 
-.details.docked > :is(.pending, .error) {
-  padding: 8px 12px;
+.details-tab:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.details-tab[aria-selected='true'] {
+  background: var(--surface-line);
+  color: var(--fg);
+}
+
+.details-title {
+  flex: 1;
+  font-weight: 600;
 }
 
 .details-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  padding: 8px;
   align-items: start;
+}
+
+.details.docked .changes-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.changes-summary {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--surface-line);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.changes-subject {
+  min-width: 0;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.changes-preview {
+  display: none;
+}
+
+.details.docked .changes-split {
+  display: grid;
+  grid-template-columns: clamp(176px, 30%, 280px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.details.docked :is(.changes-files, .changes-preview) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.details.docked .changes-files {
+  border-right: 1px solid var(--border);
+}
+
+.changes-filter {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 3px 6px;
+  min-height: 32px;
+  border-bottom: 1px solid var(--border);
+}
+
+.changes-filter svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.changes-filter .input {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+}
+
+.details.docked .changes-file-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.details .changes-file-list .details-files {
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+}
+
+.changes-file-list > .pending,
+.changes-preview > .pending {
+  margin: 8px;
+}
+
+.changes-files .tree-row[aria-current='true'] {
+  background: var(--selected);
+  color: var(--selected-fg);
+}
+
+.changes-files .tree-row[aria-current='true'] :is(.name, .stat, .plus, .minus, .from) {
+  color: inherit;
 }
 
 .details-info {
@@ -831,19 +966,10 @@ button {
   }
 }
 
-/* Close on top, actions under it: a narrow column that fits the pane's right padding. */
-.details-controls {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: flex;
-  flex-direction: column-reverse;
-  gap: 2px;
-}
-
 .details > .pending,
 .details > .error {
   margin: 0;
+  padding: 8px 12px;
 }
 
 .mono {

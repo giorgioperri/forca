@@ -2,7 +2,7 @@
 // commit list. It talks to the worker with orca.plugin.request and refreshes when the worker
 // posts `repo.changed` or Orca reports `workspace.changed`. Git actions live in actions.ts.
 import { edgePath, layoutGraph, rightmostLanes, type Layout } from '../layout.ts'
-import { hasAllTerms, searchTerms, splitMarks } from '../search.ts'
+import { hasAllTerms, hashPrefix, searchTerms, splitMarks } from '../search.ts'
 import { WORKTREE_REV } from '../target.ts'
 import type {
   Candidate,
@@ -24,7 +24,7 @@ import type {
   WorktreeLoad
 } from '../types.ts'
 import { checkoutRow, commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
-import { createDiffView } from './diffview.ts'
+import { createDiffView, type DiffView } from './diffview.ts'
 import { currentBranchIcon, el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
 import { orca } from './frame.ts'
 import { initInspectorResize } from './inspector-resize.ts'
@@ -542,6 +542,7 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
     diffView.close()
     select(null)
     selectionInitialized = false
+    changesFilter = ''
     refFilterEl.value = ''
     navFolderOpen.clear()
     navTargets = null
@@ -962,7 +963,12 @@ function renderRow(commit: Commit, indent: number, color: number): HTMLElement {
     el('span', 'date-relative', shortAge(commit.authoredAt)),
     el('span', 'date-absolute', Number.isFinite(commit.authoredAt) ? historyDate.format(commit.authoredAt) : '')
   )
-  row.append(el('span', 'author', commit.author), el('span', 'hash', commit.shortHash), date)
+  const prefix = search && hashPrefix(search.terms)
+  const matchedSha = Boolean(prefix && commit.hash.startsWith(prefix))
+  const sha = el('span', matchedSha ? 'hash sha-match' : 'hash')
+  sha.title = commit.hash
+  sha.append(matchedSha ? el('mark', '', commit.shortHash) : commit.shortHash)
+  row.append(el('span', 'author', commit.author), sha, date)
   return row
 }
 
@@ -1056,6 +1062,9 @@ function select(hash: string | null): void {
   }
   nodeEls.forEach((node, i) => node.classList.toggle('picked', rows[i]?.hash === hash))
   if (!changed) return
+  closeChangesPreview()
+  changesFileKey = null
+  syncChangesPreview = null
   placeDetails()
   void loadDetails(selected)
 }
@@ -1146,6 +1155,9 @@ function placeDetails(): void {
 }
 
 function hideDetails(): void {
+  closeChangesPreview()
+  changesFileKey = null
+  syncChangesPreview = null
   for (const running of detailsEl.getAnimations()) running.cancel()
   detailsOpening = false
   detailsFor = null
@@ -1239,16 +1251,13 @@ function renderWorktree(changes: WorktreeChanges): void {
     if (status.conflicts > 0) field('Conflicts', el('span', '', String(status.conflicts)))
   }
   info.append(meta)
-  const grid = el('div', 'details-grid')
-  grid.append(info, renderFiles(changes.files, changes.filesTruncated, WORKTREE))
-  morphDetails(() => detailsEl.replaceChildren(detailsControls(), grid))
+  renderInspector(info, changes.files, changes.filesTruncated, WORKTREE)
 }
 
 /** Top-right of the details: the row's actions (⋯) and close. */
-function detailsControls(): HTMLElement {
+function detailsControls(tabs?: HTMLElement): HTMLElement {
   const controls = el('div', 'details-controls')
-  const title = selected === WORKTREE ? 'Local Changes' : stashOf(selected) ? 'Stash' : 'Commit'
-  controls.append(el('span', 'details-title', title))
+  controls.append(tabs ?? el('span', 'details-title', selected === WORKTREE ? 'Local Changes' : stashOf(selected) ? 'Stash' : 'Commit'))
   const more = el('button', 'icon details-more')
   more.type = 'button'
   more.title = 'Actions (right-click a row or badge, or Shift+F10)'
@@ -1310,10 +1319,179 @@ function renderDetails(d: CommitDetails): void {
     info.append(meta, fill(el('pre', 'details-message'), d.message))
   }
 
-  const grid = el('div', 'details-grid')
   const mergeBase = !stash && d.parents.length > 1 && d.comparedTo ? d.comparedTo : undefined
-  grid.append(info, renderFiles(d.files, d.filesTruncated, d.hash, mergeBase))
-  morphDetails(() => detailsEl.replaceChildren(detailsControls(), grid))
+  renderInspector(info, d.files, d.filesTruncated, d.hash, mergeBase)
+}
+
+type InspectorTab = 'commit' | 'changes'
+let inspectorTab: InspectorTab = 'commit'
+let changesFilter = ''
+let changesFileKey: string | null = null
+let syncChangesPreview: (() => void) | null = null
+let changesDiff: DiffView | null = null
+let previewKey: string | null = null
+
+function closeChangesPreview(): void {
+  changesDiff?.close()
+  previewKey = null
+}
+
+function renderInspector(info: HTMLElement, files: FileChange[], truncated: boolean, rev: string, mergeBase?: string): void {
+  const restoreFilter = document.activeElement?.id === 'changes-filter'
+  const tabList = el('div', 'details-tabs')
+  tabList.setAttribute('role', 'tablist')
+  tabList.setAttribute('aria-label', 'Commit inspector')
+  const commitPanel = el('div', 'details-grid')
+  const changesPanel = el('div', 'changes-panel')
+  const tabs = [
+    { id: 'commit', node: el('button', 'details-tab', 'Commit'), panel: commitPanel },
+    { id: 'changes', node: el('button', 'details-tab', 'Changes'), panel: changesPanel }
+  ] as const
+  syncChangesPreview = null
+
+  function activate(id: InspectorTab): void {
+    inspectorTab = id
+    for (const tab of tabs) {
+      const active = tab.id === id
+      tab.node.tabIndex = active ? 0 : -1
+      tab.node.setAttribute('aria-selected', String(active))
+      tab.panel.hidden = !active
+    }
+    if (id === 'commit') {
+      if (!commitPanel.hasChildNodes()) commitPanel.append(info, renderFiles(files, truncated, rev, mergeBase))
+      closeChangesPreview()
+    } else {
+      if (syncChangesPreview) syncChangesPreview()
+      else syncChangesPreview = mountChanges(changesPanel, files, truncated, rev, mergeBase)
+    }
+  }
+
+  for (const [index, tab] of tabs.entries()) {
+    tab.node.type = 'button'
+    tab.node.id = `${tab.id}-inspector-tab`
+    tab.node.setAttribute('role', 'tab')
+    tab.node.setAttribute('aria-controls', `${tab.id}-inspector-panel`)
+    tab.panel.id = `${tab.id}-inspector-panel`
+    tab.panel.setAttribute('role', 'tabpanel')
+    tab.panel.setAttribute('aria-labelledby', tab.node.id)
+    if (tab.id === 'commit') tab.panel.tabIndex = 0
+    tab.node.addEventListener('click', () => activate(tab.id))
+    tab.node.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      event.preventDefault()
+      const next = tabs[event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index]
+      activate(next.id)
+      next.node.focus()
+    })
+    tabList.append(tab.node)
+  }
+  morphDetails(() => {
+    detailsEl.replaceChildren(detailsControls(tabList), commitPanel, changesPanel)
+    activate(inspectorTab)
+  })
+  if (restoreFilter) changesPanel.querySelector('input')?.focus({ preventScroll: true })
+}
+
+function mountChanges(panel: HTMLElement, files: FileChange[], truncated: boolean, rev: string, mergeBase?: string): () => void {
+  const commit = commitOf(rev)
+  const summary = el('div', 'changes-summary')
+  if (commit) {
+    summary.append(
+      el('span', '', commit.author),
+      el('span', 'mono', commit.shortHash),
+      el('span', '', fullDate(commit.authoredAt)),
+      el('span', 'changes-subject', commit.subject)
+    )
+    summary.title = commit.subject
+  } else {
+    summary.textContent = rev === WORKTREE ? 'Local Changes' : 'Stash'
+  }
+  const split = el('div', 'changes-split')
+  const filesPane = el('div', 'changes-files')
+  const filterBar = el('div', 'changes-filter')
+  const input = el('input', 'input')
+  input.type = 'search'
+  input.id = 'changes-filter'
+  input.placeholder = 'Filter'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  input.setAttribute('aria-label', 'Filter changed files by name or path')
+  input.value = changesFilter
+  filterBar.append(icon(ICONS.search), input)
+  const list = el('div', 'changes-file-list')
+  filesPane.append(filterBar, list)
+  const preview = el('div', 'changes-preview')
+  const empty = el('p', 'pending', 'Select a file to see its diff.')
+  preview.append(empty)
+  split.append(filesPane, preview)
+  panel.append(summary, split)
+
+  const keyOf = (file: FileChange) => JSON.stringify([file.rev ?? rev, file.path, file.from])
+  let matches: FileChange[] = []
+  const buttons = new Map<FileChange, HTMLButtonElement>()
+  let activeFile: FileChange | null = null
+  function pick(file: FileChange, opener?: HTMLButtonElement): void {
+    const old = activeFile && buttons.get(activeFile)
+    if (old) old.removeAttribute('aria-current')
+    activeFile = file
+    changesFileKey = keyOf(file)
+    buttons.get(file)?.setAttribute('aria-current', 'true')
+    if (!dockDetails.matches) {
+      if (opener) openDiff(file, file.rev ?? rev, opener)
+      return
+    }
+    if (!repo) return
+    changesDiff ??= createDiffView({ embedded: true })
+    if (changesDiff.node.parentElement !== preview) preview.append(changesDiff.node)
+    empty.hidden = true
+    if (previewKey === changesFileKey) return
+    previewKey = changesFileKey
+    changesDiff.open({ path: repo.path, rev: file.rev ?? rev, file: file.path, ...(file.from ? { from: file.from } : {}) })
+  }
+
+  function sync(): void {
+    if (panel.hidden) return
+    if (!dockDetails.matches) closeChangesPreview()
+    const file = matches.find((entry) => keyOf(entry) === changesFileKey) ?? buttons.keys().next().value
+    if (file && (dockDetails.matches || changesFileKey === keyOf(file))) pick(file)
+    else {
+      closeChangesPreview()
+      empty.hidden = false
+    }
+  }
+
+  function filterFiles(): void {
+    const query = input.value.trim().toLowerCase()
+    changesFilter = input.value
+    matches = query ? files.filter((file) => file.path.toLowerCase().includes(query) || file.from?.toLowerCase().includes(query)) : files
+    buttons.clear()
+    activeFile = null
+    if (query && matches.length === 0) {
+      const message = el('p', 'pending', 'No changed files match this filter.')
+      message.setAttribute('role', 'status')
+      list.replaceChildren(message)
+    } else {
+      list.replaceChildren(renderFiles(matches, truncated && !query, rev, mergeBase, (file) => {
+        const button = renderFile(file, (opener) => pick(file, opener))
+        buttons.set(file, button)
+        return button
+      }))
+    }
+    if (truncated && query) list.append(el('p', 'pending', `Only the first ${files.length} changed files were searched.`))
+    sync()
+  }
+
+  input.addEventListener('input', filterFiles)
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && input.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      input.value = ''
+      filterFiles()
+    }
+  })
+  filterFiles()
+  return sync
 }
 
 function person(name: string, email: string): Node[] {
@@ -1389,7 +1567,7 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensiti
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 /** Folders first, then files, each by name; every folder folds on click. */
-function renderFolderContents(folder: Folder<FileChange>, rev: string): HTMLElement {
+function renderFolderContents(folder: Folder<FileChange>, makeFile: (file: FileChange) => HTMLElement): HTMLElement {
   const list = el('ul', 'tree')
   for (const child of [...folder.folders.values()].sort((a, b) => byName(a.name, b.name))) {
     const { label, folder: shown } = compact(child)
@@ -1398,7 +1576,7 @@ function renderFolderContents(folder: Folder<FileChange>, rev: string): HTMLElem
     toggle.type = 'button'
     toggle.setAttribute('aria-expanded', 'true')
     toggle.append(chevron(), treeIcon('folder'), el('span', 'name', label))
-    const contents = renderFolderContents(shown, rev)
+    const contents = renderFolderContents(shown, makeFile)
     toggle.addEventListener('click', () => {
       const open = toggle.getAttribute('aria-expanded') !== 'true'
       toggle.setAttribute('aria-expanded', String(open))
@@ -1420,7 +1598,7 @@ function renderFolderContents(folder: Folder<FileChange>, rev: string): HTMLElem
   }
   for (const file of [...folder.entries].sort((a, b) => byName(baseName(a.path), baseName(b.path)))) {
     const item = el('li', '')
-    item.append(renderFile(file, rev))
+    item.append(makeFile(file))
     list.append(item)
   }
   return list
@@ -1433,13 +1611,12 @@ function openDiff(file: FileChange, rev: string, opener: HTMLElement): void {
 }
 
 /** A file of a commit, or of the uncommitted changes (`rev` is `WORKTREE`): a click opens its diff. */
-function renderFile(file: FileChange, rev: string): HTMLElement {
+function renderFile(file: FileChange, open: (opener: HTMLButtonElement) => void): HTMLButtonElement {
   const item = el('button', `tree-row file s-${file.status}${file.untracked ? ' untracked' : ''}`)
   item.type = 'button'
   const what = file.untracked ? 'Untracked' : STATUS_NAMES[file.status]
   item.title = `${what}: ${file.from ? `${file.from} → ${file.path}` : file.path}\nClick to open the diff`
-  // A stash's untracked files live in a commit of their own.
-  item.addEventListener('click', () => openDiff(file, file.rev ?? rev, item))
+  item.addEventListener('click', () => open(item))
   item.append(treeIcon('file'), el('span', 'name', baseName(file.path)))
   if (file.from) item.append(el('span', 'from', `← ${file.from}`))
   if (file.added !== null) {
@@ -1468,7 +1645,13 @@ function treeIcon(kind: 'folder' | 'file'): SVGSVGElement {
  * `rev` is what a click on a file diffs: the commit, or `WORKTREE`. `mergeBase` labels a merge's
  * list with the first parent it is compared with.
  */
-function renderFiles(files: FileChange[], truncated: boolean, rev: string, mergeBase?: string): HTMLElement {
+function renderFiles(
+  files: FileChange[],
+  truncated: boolean,
+  rev: string,
+  mergeBase?: string,
+  makeFile = (file: FileChange) => renderFile(file, (opener) => openDiff(file, file.rev ?? rev, opener))
+): HTMLElement {
   const section = el('div', 'details-files')
   const added = files.reduce((sum, f) => sum + (f.added ?? 0), 0)
   const deleted = files.reduce((sum, f) => sum + (f.deleted ?? 0), 0)
@@ -1485,7 +1668,7 @@ function renderFiles(files: FileChange[], truncated: boolean, rev: string, merge
     section.append(el('p', 'pending', 'No file changes.'))
     return section
   }
-  section.append(renderFolderContents(buildTree(files, (file) => file.path), rev))
+  section.append(renderFolderContents(buildTree(files, (file) => file.path), makeFile))
   if (truncated) section.append(el('p', 'pending', `Only the first ${files.length} files are listed.`))
   return section
 }
@@ -1497,6 +1680,7 @@ new ResizeObserver(() => {
 
 dockDetails.addEventListener('change', () => {
   placeDetails()
+  syncChangesPreview?.()
   selectDefaultCommit()
   const row = selected ? rowOf(selected) : null
   row?.scrollIntoView({ block: 'nearest' })
@@ -1584,7 +1768,7 @@ rowsEl.addEventListener('mouseover', (event) => {
 rowsEl.addEventListener('mouseleave', () => setHotRow(-1))
 
 listEl.addEventListener('keydown', (event) => {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  if (event.target !== listEl || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
   event.preventDefault()
   const index = rows.findIndex((c) => c.hash === selected)
   if (event.key === 'ArrowUp' && index <= 0 && !searchBoxEl.hidden) {
@@ -1615,7 +1799,7 @@ searchClearEl.addEventListener('click', () => {
   setQuery('')
   searchInputEl.focus()
 })
-searchBoxEl.addEventListener('keydown', (event) => {
+searchBoxEl.addEventListener('keydown', async (event) => {
   if (event.key === 'Escape') {
     // First Escape clears the words, the next closes the box.
     event.preventDefault()
@@ -1630,6 +1814,13 @@ searchBoxEl.addEventListener('keydown', (event) => {
   } else if (event.key === 'Enter' || event.key === 'ArrowDown') {
     // Into the results.
     event.preventDefault()
+    if (search?.pending) {
+      if (event.key !== 'Enter') return
+      const query = search.query
+      if (searchTimer) clearTimeout(searchTimer)
+      await runSearch()
+      if (document.activeElement !== searchInputEl || search?.query !== query || search.pending) return
+    }
     if (rows[0]) {
       listEl.focus()
       reveal(rows[0].hash)
@@ -1637,6 +1828,7 @@ searchBoxEl.addEventListener('keydown', (event) => {
   }
 })
 document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement
   if (((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') || (event.key === '/' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey)) {
     event.preventDefault()
@@ -1678,13 +1870,17 @@ initBranchSwitcher(branchEl)
 
 orca.plugin.on('repo.changed', () => {
   void refresh()
-  if (repo) diffView.refreshWorktree(repo.path)
+  if (repo) {
+    diffView.refreshWorktree(repo.path)
+    changesDiff?.refreshWorktree(repo.path)
+  }
 })
 // A file was saved or deleted: only the uncommitted-changes row (and its open details and diff) moves.
 orca.plugin.on('worktree.changed', (payload: { path: string }) => {
   if (payload.path !== repo?.path) return
   void loadStatus()
   diffView.refreshWorktree(payload.path)
+  changesDiff?.refreshWorktree(payload.path)
 })
 // Fires when focus moves to another workspace (its first delivery on subscribe is not relied on).
 orca.on('workspace.changed', () => {

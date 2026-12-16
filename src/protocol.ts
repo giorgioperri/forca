@@ -14,8 +14,8 @@ declare module 'orca' {
     'repo.list': { input: Record<string, never>; output: { repos: Candidate[] } }
     /**
      * Commits whose subject or body has every word of `query`, or that a branch or tag with every
-     * word points at, and the one whose hash starts with a lone hex word. `remotes: false` leaves out
-     * what only remote branches reach, as in `graph.load`; `scope: 'branch'` searches only what HEAD reaches.
+     * word points at. A lone hex word that resolves to a reachable hash goes directly to that commit.
+     * `remotes: false` leaves out what only remote branches reach; `scope: 'branch'` searches only what HEAD reaches.
      */
     'graph.search': { input: { path: string; query: string; remotes?: boolean; scope?: SearchScope }; output: SearchLoad }
     /** One file's diff, for the diff view: a commit against its first parent, or the working tree against HEAD. */

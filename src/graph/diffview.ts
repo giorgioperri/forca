@@ -1,7 +1,5 @@
-// The diff view: one file's diff inside the panel, in place of the commit list. The worker sends
-// the patch (`file.diff`); ../diff.ts lays it out in one column, or old and new side by side when
-// the panel is wide enough, and ../highlight.ts colours the code. Read-only: Back or Escape
-// returns to the list.
+// A file's diff, embedded in Changes or opened in place of the commit list. The worker supplies
+// the patch (`file.diff`); ../diff.ts lays it out, and ../highlight.ts colours the code.
 import {
   changeRuns,
   lineRuns,
@@ -77,7 +75,7 @@ function codeSpan(kind: Cell['kind'], tokens: Token[], segments: Segment[] | nul
 
 const number = (kind: Cell['kind'] | 'empty', no: number | null) => el('span', `dv-no ${kind}`, no === null ? '' : String(no))
 
-export function createDiffView(options: { onToggle(open: boolean): void }): DiffView {
+export function createDiffView(options: { onToggle?(open: boolean): void; embedded?: boolean }): DiffView {
   const node = el('section', 'diffview')
   node.hidden = true
   node.setAttribute('aria-label', 'Diff')
@@ -91,6 +89,7 @@ export function createDiffView(options: { onToggle(open: boolean): void }): Diff
     return b
   }
   const backEl = button(PATHS.back, 'Back to the commits (Esc)')
+  backEl.hidden = Boolean(options.embedded)
   const pathEl = el('span', 'dv-path')
   const statEl = el('span', 'dv-stat')
   const navEl = el('span', 'dv-nav')
@@ -423,7 +422,7 @@ export function createDiffView(options: { onToggle(open: boolean): void }): Diff
     shown = null
     node.hidden = true
     rowsEl.replaceChildren()
-    options.onToggle(false)
+    options.onToggle?.(false)
     if (returnTo?.isConnected) returnTo.focus()
     returnTo = null
   }
@@ -435,7 +434,7 @@ export function createDiffView(options: { onToggle(open: boolean): void }): Diff
   // here keeps the panel's own Escape (which closes the details) from acting too, since this
   // listener is added first.
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || node.hidden || event.defaultPrevented) return
+    if (options.embedded || event.key !== 'Escape' || node.hidden || event.defaultPrevented) return
     event.preventDefault()
     close()
   })
@@ -448,10 +447,10 @@ export function createDiffView(options: { onToggle(open: boolean): void }): Diff
       shown = null
       if (node.hidden) {
         node.hidden = false
-        options.onToggle(true)
+        options.onToggle?.(true)
       }
       void load(false)
-      rowsEl.focus({ preventScroll: true })
+      if (!options.embedded) rowsEl.focus({ preventScroll: true })
     },
     close,
     isOpen: () => !node.hidden,
