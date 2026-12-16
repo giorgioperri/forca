@@ -123,6 +123,14 @@ export interface RefList {
 
 export type RefsLoad = { ok: true; refs: RefList } | { ok: false; message: string }
 
+export interface RefTarget {
+  kind: 'branch' | 'remote' | 'tag'
+  name: string
+  hash: string
+}
+
+export type RefTargetsLoad = { ok: true; refs: RefTarget[]; truncated: boolean } | { ok: false; message: string }
+
 export type StatusLoad = { ok: true; status: RepoStatus } | { ok: false; message: string }
 
 /**

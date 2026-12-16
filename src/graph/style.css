@@ -1,6 +1,6 @@
 /* Colours come from Orca's theme (--orca-*); lane colours are our own and read on both themes. */
 :root {
-  --row-h: 24px;
+  --row-h: 22px;
   --lane-0: #e29a21;
   --lane-1: #32a8f2;
   --lane-2: #26a866;
@@ -19,9 +19,9 @@
   --selected: #005fc5;
   --selected-fg: #fff;
   --chrome: color-mix(in srgb, var(--fg) 5%, var(--bg));
-  --author-w: clamp(96px, 17vw, 160px);
-  --hash-w: 64px;
-  --date-w: 112px;
+  --author-w: clamp(80px, 13vw, 136px);
+  --hash-w: 76px;
+  --date-w: 96px;
   /* Surfaces: small steps of the text colour over the background, so they suit either theme. */
   --surface-1: color-mix(in srgb, var(--fg) 3%, var(--bg));
   --surface-2: color-mix(in srgb, var(--fg) 6%, var(--bg));
@@ -265,11 +265,108 @@ button {
   margin-left: 6px;
 }
 
+.repository-view {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ref-nav {
+  display: flex;
+  flex: 0 0 clamp(152px, 19vw, 208px);
+  flex-direction: column;
+  min-width: 0;
+  background: var(--chrome);
+  border-right: 1px solid var(--border);
+}
+
+.history-modes,
+.ref-filter {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--surface-line);
+}
+
+.ref-filter .input {
+  width: 100%;
+  min-width: 0;
+}
+
+.ref-groups {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 8px 12px;
+  overflow: auto;
+}
+
+.ref-groups summary {
+  padding: 5px 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ref-note {
+  padding: 4px;
+  color: var(--muted);
+}
+
+.history-modes button,
+.ref-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 24px;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ref-link {
+  padding-left: 14px;
+}
+
+.ref-link svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ref-link.current {
+  font-weight: 600;
+}
+
+.ref-link span,
+.history-modes button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-link:hover,
+.history-modes button:hover {
+  background: var(--hover);
+}
+
+.history-modes button[aria-pressed='true'] {
+  background: var(--surface-line);
+  font-weight: 600;
+}
+
+.history-main,
 .history {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 
 .list {
@@ -299,7 +396,15 @@ button {
 }
 
 .graph circle {
-  stroke-width: 2;
+  stroke-width: 1.5;
+}
+
+.graph circle:not(:is(.head, .merge)) {
+  fill: var(--bg);
+}
+
+.graph circle.picked:not(:is(.head, .merge)) {
+  fill: var(--selected);
 }
 
 .graph circle.head {
@@ -911,14 +1016,12 @@ button.tree-row:hover .name {
 }
 
 .graph circle.hot {
-  r: 5.5px;
+  r: 3.5px;
 }
 
 .graph circle.picked {
-  r: 5.5px;
-  stroke-width: 4;
-  stroke-opacity: 0.55;
-  paint-order: stroke;
+  r: 3.5px;
+  stroke-width: 2;
 }
 
 /* A new list slides in row by row (JS staggers the delay). */

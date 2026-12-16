@@ -14,6 +14,7 @@ import {
   readCommits,
   readFileDiff,
   readRefList,
+  readRefTargets,
   readStashes,
   readStatus,
   readUntrackedOfStash,
@@ -26,7 +27,7 @@ import {
 import { searchTerms } from './search.ts'
 import { isRev, isSafeRelPath } from './target.ts'
 import { wslFingerprint, wslLookupError, wslTarget, type WslTarget } from './wsl.ts'
-import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GraphLoad, RefsLoad, SearchLoad, StatusLoad, WorktreeLoad } from './types'
+import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GraphLoad, RefsLoad, RefTargetsLoad, SearchLoad, StatusLoad, WorktreeLoad } from './types'
 
 const DEFAULT_LIMIT = 200
 // About 250 bytes of JSON per commit keeps a full page well under the 1 MiB answer cap.
@@ -321,6 +322,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
     try {
       return { ok: true, refs: await readRefList(path, MAX_TAGS, signal) }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  orca.panels.handle('refs.targets', async ({ path }, { signal }): Promise<RefTargetsLoad> => {
+    if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
+    try {
+      return { ok: true, ...await readRefTargets(path, signal) }
     } catch (error) {
       return { ok: false, message: (error as Error).message }
     }

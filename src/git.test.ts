@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parsePatch } from './diff.ts'
-import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readRefList, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
+import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
 
 const Z = '0000000000000000000000000000000000000000'
 const raw = (status: string) => `:100644 100644 ${Z} ${Z} ${status}`
@@ -169,6 +169,21 @@ test('readRefList reads local branches with their worktree, and tags', async () 
     assert.ok(refs.branches.find((b) => b.name === 'main')?.worktree)
     assert.equal(refs.branches.find((b) => b.name === 'feat/x')?.worktree, null)
     assert.deepEqual(refs.tags, ['v1.0'])
+
+    await run('tag', '-a', 'v2.0', '-m', 'Annotated release')
+    await run('tag', 'file-v1', 'HEAD:a.txt')
+    await run('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    const hash = (await run('rev-parse', 'HEAD')).trim()
+    assert.deepEqual(await readRefTargets(dir), {
+      refs: [
+        { kind: 'branch', name: 'feat/x', hash },
+        { kind: 'branch', name: 'main', hash },
+        { kind: 'remote', name: 'origin/main', hash },
+        { kind: 'tag', name: 'v1.0', hash },
+        { kind: 'tag', name: 'v2.0', hash }
+      ],
+      truncated: false
+    })
 
     await run('switch', '-q', '--detach', 'refs/tags/v1.0') // what checkoutTag runs
     assert.equal((await run('rev-parse', '--abbrev-ref', 'HEAD')).trim(), 'HEAD')

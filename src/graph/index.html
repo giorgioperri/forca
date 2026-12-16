@@ -36,19 +36,47 @@
     </div>
     <section class="banner" id="banner" role="status" hidden></section>
     <section class="message" id="message" hidden></section>
-    <div class="history" id="history">
-      <div class="columns" id="columns" aria-hidden="true" hidden>
-        <span class="subject">Graph / Subject</span>
-        <span class="author">Author</span>
-        <span class="hash">SHA</span>
-        <span class="date">Date</span>
+    <div class="repository-view">
+      <nav class="ref-nav" id="ref-nav" aria-label="Repository navigation" hidden>
+        <div class="history-modes">
+          <button id="local-changes" type="button" hidden>Local Changes</button>
+          <button id="all-commits" type="button" aria-pressed="true">All Commits</button>
+        </div>
+        <div class="ref-filter">
+          <input class="input" id="ref-filter" type="search" placeholder="Filter refs" aria-label="Filter branches, remotes and tags" autocomplete="off" />
+        </div>
+        <div class="ref-groups" id="ref-groups">
+          <div class="ref-note" id="ref-note" role="status"></div>
+          <details open>
+            <summary>Branches</summary>
+            <div id="local-refs"></div>
+          </details>
+          <details open>
+            <summary>Remotes</summary>
+            <div id="remote-refs"></div>
+          </details>
+          <details>
+            <summary>Tags</summary>
+            <div id="tag-refs"></div>
+          </details>
+        </div>
+      </nav>
+      <div class="history-main">
+        <div class="history" id="history">
+          <div class="columns" id="columns" aria-hidden="true" hidden>
+            <span class="subject">Graph / Subject</span>
+            <span class="author">Author</span>
+            <span class="hash">SHA</span>
+            <span class="date">Date</span>
+          </div>
+          <main class="list" id="list" tabindex="0" aria-label="Commits">
+            <svg class="graph" id="graph" aria-hidden="true"></svg>
+            <div class="rows" id="rows" role="listbox" aria-label="Commits"></div>
+            <div class="more" id="more" hidden>Loading more…</div>
+          </main>
+          <section class="details" id="details" aria-label="Commit details" aria-live="polite" hidden></section>
+        </div>
       </div>
-      <main class="list" id="list" tabindex="0" aria-label="Commits">
-        <svg class="graph" id="graph" aria-hidden="true"></svg>
-        <div class="rows" id="rows" role="listbox" aria-label="Commits"></div>
-        <div class="more" id="more" hidden>Loading more…</div>
-      </main>
-      <section class="details" id="details" aria-label="Commit details" aria-live="polite" hidden></section>
     </div>
     <script type="module" src="main.ts"></script>
   </body>

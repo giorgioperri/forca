@@ -1,5 +1,5 @@
 // Panel <-> worker contract, shared by the panel and src/worker.ts.
-import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GitAction, GraphLoad, RefsLoad, SearchLoad, SearchScope, StatusLoad, WorktreeLoad } from './types'
+import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GitAction, GraphLoad, RefTargetsLoad, RefsLoad, SearchLoad, SearchScope, StatusLoad, WorktreeLoad } from './types'
 
 declare module 'orca' {
   interface PluginRequests {
@@ -31,6 +31,8 @@ declare module 'orca' {
     'repo.status': { input: { path: string }; output: StatusLoad }
     /** Local branches (with the worktree that holds each) and tags, for the branch switcher. */
     'refs.list': { input: { path: string }; output: RefsLoad }
+    /** Ref names and their commit targets for history navigation. */
+    'refs.targets': { input: { path: string }; output: RefTargetsLoad }
     /** Runs one git action in the background, without prompts. */
     'git.run': { input: { path: string; action: GitAction }; output: ActionResult }
     /** Runs a remote action in a new Orca terminal of the workspace, where git can ask for credentials. */

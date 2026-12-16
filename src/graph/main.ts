@@ -12,6 +12,7 @@ import type {
   FileChange,
   GraphLoad,
   Ref,
+  RefTargetsLoad,
   RepoInfo,
   RepoStatus,
   SearchLoad,
@@ -30,13 +31,16 @@ import { openMenu, toast, tooltip, type MenuEntry } from './overlay.ts'
 const PAGE = 200
 /** The most commits the worker sends for one request (its MAX_LIMIT). */
 const MAX_PAGE = 1000
-const ROW_H = 24
-const COL_W = 12
-const PAD_X = 8
-const NODE_R = 3
+const ROW_H = 22
+const PAD_X = 5
+const NODE_R = 2.5
 const LANE_COLORS = 8
 const historyDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+const inspectorDate = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+})
 const dockDetails = matchMedia('(min-width: 600px) and (min-height: 440px)')
+const wideNav = matchMedia('(min-width: 760px)')
 const PINS_KEY = 'finline.pins'
 const MAX_PINS = 200
 
@@ -61,6 +65,16 @@ const rowsEl = $<HTMLElement>('rows')
 const moreEl = $<HTMLElement>('more')
 const detailsEl = $<HTMLElement>('details')
 const bannerEl = $<HTMLElement>('banner')
+const refNavEl = $<HTMLElement>('ref-nav')
+const refFilterEl = $<HTMLInputElement>('ref-filter')
+const refNoteEl = $<HTMLElement>('ref-note')
+const allCommitsEl = $<HTMLButtonElement>('all-commits')
+const localChangesEl = $<HTMLButtonElement>('local-changes')
+const refGroups = {
+  branch: $<HTMLElement>('local-refs'),
+  remote: $<HTMLElement>('remote-refs'),
+  tag: $<HTMLElement>('tag-refs')
+}
 
 let repo: RepoInfo | null = null
 /** Commits loaded so far, in `git log` order; paging counts these. */
@@ -71,6 +85,7 @@ let stashes: Stash[] = []
 let rows: Commit[] = []
 let hasMore = false
 let selected: string | null = null
+let selectionInitialized = false
 let seq = 0
 let loading = false
 /** The page being fetched, so callers that need it loaded can wait for it. */
@@ -164,6 +179,7 @@ function setShowRemotes(on: boolean): void {
     // Storage is off: the choice lasts until the panel reloads.
   }
   optionsEl.classList.toggle('active', !on)
+  renderRefNav()
   // Fewer commits may be reachable now: start over from the first page.
   commits = []
   void refresh()
@@ -238,6 +254,7 @@ function searchRows(found: Search): Commit[] {
 }
 
 function renderSearchState(): void {
+  renderNavModes()
   searchEl.classList.toggle('active', search !== null)
   searchClearEl.hidden = searchInputEl.value === ''
   if (!search) searchCountEl.textContent = ''
@@ -261,24 +278,30 @@ function setSearchScope(scope: SearchScope): void {
   }
 }
 
+let jumpSeq = 0
 /** Ends the search and shows `hash` in the graph, loading pages until it is there. */
 async function showInGraph(hash: string): Promise<void> {
+  const mine = ++jumpSeq
+  const path = repo?.path
+  const current = () => mine === jumpSeq && path === repo?.path && !search
+  diffView.close()
   searchInputEl.value = ''
   setQuery('')
   closeSearch()
   const shown = () => rows.some((c) => c.hash === hash)
   let stalls = 0
-  while (!shown()) {
+  while (current() && !shown()) {
     // A refresh (the repo changed) reloads what is loaded: wait for it, then go on paging.
     if (loading) {
       await new Promise((done) => setTimeout(done, 100))
       continue
     }
-    if (!hasMore) break
+    if (!hasMore || hash === WORKTREE) break
     const before = commits.length
     await loadMore()
     if (commits.length === before && ++stalls > 3) break // the pages keep failing
   }
+  if (!current()) return
   listEl.focus()
   if (shown()) reveal(hash, true)
   else toast({ tone: 'warning', title: 'Not in the graph', detail: 'No branch or tag reaches this commit any more.' })
@@ -298,6 +321,80 @@ function closeSearch(): void {
   if (searchBoxEl.hidden) return
   searchBoxEl.hidden = true
   searchEl.setAttribute('aria-expanded', 'false')
+}
+
+// ---- Repository navigation ------------------------------------------------------------------
+
+let navTargets: RefTargetsLoad | null = null
+let navSeq = 0
+let navBranch: string | null = null
+
+async function loadRefNav(): Promise<void> {
+  refNavEl.hidden = !wideNav.matches || !repo
+  if (refNavEl.hidden || !repo) return
+  const { path } = repo
+  const mine = ++navSeq
+  renderNavModes()
+  if (!navTargets) renderRefNav()
+  let result: RefTargetsLoad
+  try {
+    result = await orca.plugin.request('refs.targets', { path })
+  } catch {
+    result = { ok: false, message: 'Could not load refs' }
+  }
+  if (mine !== navSeq || path !== repo?.path) return
+  if (navBranch !== repo.branch || JSON.stringify(navTargets) !== JSON.stringify(result)) {
+    navTargets = result
+    renderRefNav()
+  }
+}
+
+function renderRefNav(): void {
+  navBranch = repo?.branch ?? null
+  const query = refFilterEl.value.trim().toLowerCase()
+  const targets = navTargets?.ok ? navTargets.refs : []
+  const matches = targets.filter((ref) => (showRemotes || ref.kind !== 'remote') && ref.name.toLowerCase().includes(query))
+  const entries = { branch: [] as HTMLElement[], remote: [] as HTMLElement[], tag: [] as HTMLElement[] }
+  for (const ref of matches) {
+    const isCurrent = ref.kind === 'branch' && ref.name === repo?.branch
+    const button = el('button', isCurrent ? 'ref-link current' : 'ref-link')
+    button.type = 'button'
+    button.title = isCurrent ? `${ref.name} (checked out)` : ref.name
+    button.append(icon(isCurrent ? ICONS.check : ICONS[ref.kind]), el('span', '', ref.name))
+    button.addEventListener('click', () => void showInGraph(ref.hash))
+    entries[ref.kind].push(button)
+  }
+  for (const kind of ['branch', 'remote', 'tag'] as const) {
+    const group = refGroups[kind]
+    group.replaceChildren(...entries[kind])
+    const section = group.closest('details')!
+    section.hidden = entries[kind].length === 0
+    if (query && !section.hidden) section.open = true
+  }
+  const note = !navTargets ? 'Loading refs…'
+    : !navTargets.ok ? navTargets.message
+    : matches.length === 0 ? (query ? 'No matching refs' : 'No refs')
+    : navTargets.truncated ? 'More refs are available in history search' : ''
+  refNoteEl.textContent = note
+  refNoteEl.hidden = !note
+}
+
+function renderNavModes(): void {
+  const label = wipLabel()
+  localChangesEl.textContent = label
+  localChangesEl.hidden = !label
+  localChangesEl.setAttribute('aria-pressed', String(selected === WORKTREE))
+  allCommitsEl.setAttribute('aria-pressed', String(selected !== WORKTREE && !search))
+}
+
+function headCommit(): Commit | undefined {
+  return commits.find((commit) => commit.refs.some((ref) => ref.kind === 'head' || ref.kind === 'detached')) ?? commits[0]
+}
+
+function selectDefaultCommit(): void {
+  if (selectionInitialized || !dockDetails.matches || search) return
+  const head = headCommit()
+  if (head) select(head.hash)
 }
 
 /** Appends text to a node with the searched words marked. */
@@ -360,6 +457,9 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
   pickedRepo = result.ok && result.resolvedBy.startsWith('pinned')
   if (!result.ok) {
     repo = null
+    refNavEl.hidden = true
+    navTargets = null
+    selectionInitialized = false
     commits = []
     stashes = []
     hasMore = false
@@ -384,12 +484,17 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
     detailsCache.clear()
     diffView.close()
     select(null)
+    selectionInitialized = false
+    refFilterEl.value = ''
+    navTargets = null
     listEl.scrollTop = 0
   }
   hideMessage()
   renderHeader()
   renderList()
   if (!append) {
+    selectDefaultCommit()
+    void loadRefNav()
     animateArrivals(shown)
     void loadStatus()
     if (search) void runSearch() // the history moved under the search
@@ -461,6 +566,7 @@ function setStatus(next: RepoStatus | null): void {
   toolbar.render(status)
   renderBanner(bannerEl, status)
   if (wipLabel() !== before) renderList()
+  renderNavModes()
   if (selected === WORKTREE && rowOf(WORKTREE)) void loadDetails(WORKTREE)
 }
 
@@ -683,7 +789,9 @@ function renderList(): void {
   layout = layoutGraph(search ? rows.map((commit) => ({ ...commit, parents: [] })) : rows)
   // Without lanes a colour per node would mean nothing.
   if (search) layout = { ...layout, colors: layout.colors.map(() => 0) }
-  graphWidth = PAD_X * 2 + Math.max(1, layout.width) * COL_W
+  const lanes = Math.max(1, layout.width)
+  // Fit the usual range of histories into a compact gutter; keep dense lanes individually visible.
+  graphWidth = PAD_X * 2 + lanes * Math.max(6, Math.min(10, 104 / lanes))
   columnsEl.hidden = rows.length === 0
   if (rows.length === 0) {
     const text = !repo
@@ -728,7 +836,8 @@ function drawGraph(): void {
       : undefined
   const open = anchor ? rows.findIndex((c) => c.hash === anchor) : -1
   const extra = open >= 0 ? detailsEl.offsetHeight : 0
-  const x = (col: number) => PAD_X + col * COL_W + COL_W / 2
+  const step = (graphWidth - PAD_X * 2) / Math.max(1, layout.width)
+  const x = (col: number) => PAD_X + (col + 0.5) * step
   const y = (row: number) => row * ROW_H + ROW_H / 2 + (open >= 0 && row > open ? extra : 0)
 
   graphEl.setAttribute('width', String(graphWidth))
@@ -742,14 +851,16 @@ function drawGraph(): void {
   })
   nodeEls = rows.map((commit, row) => {
     const isHead = commit.refs.some((r) => r.kind === 'head' || r.kind === 'detached')
+    const isMerge = commit.parents.length > 1
     const node = svg('circle', {
       cx: x(layout.cols[row]),
       cy: y(row),
-      r: isHead ? NODE_R + 1 : NODE_R,
+      r: isHead || isMerge ? NODE_R + 1 : NODE_R,
       fill: laneColor(layout.colors[row]),
       stroke: laneColor(layout.colors[row])
     })
     node.classList.toggle('head', isHead)
+    node.classList.toggle('merge', isMerge)
     node.classList.toggle('wip', commit.hash === WORKTREE)
     node.classList.toggle('stash', aside[row] && commit.hash !== WORKTREE)
     node.classList.toggle('hot', row === hotRow)
@@ -864,6 +975,8 @@ const rowOf = (hash: string) => rowsEl.querySelector<HTMLElement>(`.row[data-has
 function select(hash: string | null): void {
   const changed = hash !== selected
   selected = hash
+  if (hash) selectionInitialized = true
+  renderNavModes()
   for (const row of rowsEl.querySelectorAll<HTMLElement>('.row')) {
     row.setAttribute('aria-selected', String(row.dataset.hash === hash))
   }
@@ -896,7 +1009,10 @@ let detailsFor: string | null = null
 /** Docks the inspector in a wide panel; in the sidebar it unfolds under the selected row. */
 function placeDetails(): void {
   const row = selected ? rowOf(selected) : null
-  if (selected && !row) selected = null // gone after a refresh (rebased, branch deleted)
+  if (selected && !row) {
+    selected = null // gone after a refresh (rebased, branch deleted)
+    renderNavModes()
+  }
   if (dockDetails.matches) {
     if (!row) {
       hideDetails()
@@ -1126,8 +1242,10 @@ function person(name: string, email: string): Node[] {
   return email ? [el('span', '', name), el('span', 'email', ` <${email}>`)] : [el('span', '', name)]
 }
 
-/** e.g. "Wed Nov 04 2026 09:47:31 GMT+0100 (Central European Standard Time)" */
-const fullDate = (at: number) => new Date(at).toString()
+const fullDate = (at: number) => {
+  const date = new Date(at)
+  return Number.isNaN(date.getTime()) ? '' : inspectorDate.format(date)
+}
 
 function parentLink(hash: string): HTMLElement {
   const link = el('button', 'parent mono', hash)
@@ -1301,9 +1419,18 @@ new ResizeObserver(() => {
 
 dockDetails.addEventListener('change', () => {
   placeDetails()
+  selectDefaultCommit()
   const row = selected ? rowOf(selected) : null
   row?.scrollIntoView({ block: 'nearest' })
   maybeLoadMore()
+})
+
+wideNav.addEventListener('change', () => void loadRefNav())
+refFilterEl.addEventListener('input', renderRefNav)
+localChangesEl.addEventListener('click', () => void showInGraph(WORKTREE))
+allCommitsEl.addEventListener('click', () => {
+  const head = headCommit()
+  if (head) void showInGraph(head.hash)
 })
 
 function maybeLoadMore(): void {
@@ -1313,9 +1440,10 @@ function maybeLoadMore(): void {
 
 rowsEl.addEventListener('click', (event) => {
   const row = (event.target as Element).closest<HTMLElement>('.row')
-  // Clicking the open commit again folds its details.
+  // The docked inspector stays put; in the sidebar, clicking again folds the inline details.
   if (!row?.dataset.hash) return
-  select(row.dataset.hash === selected ? null : row.dataset.hash)
+  ++jumpSeq
+  select(row.dataset.hash === selected && !dockDetails.matches ? null : row.dataset.hash)
   if (selected && dockDetails.matches) row.scrollIntoView({ block: 'nearest' })
 })
 
