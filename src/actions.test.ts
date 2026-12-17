@@ -26,7 +26,7 @@ test('ref names follow git check-ref-format and refuse option-like input', () =>
 test('branch and tag actions', () => {
   assert.deepEqual(args({ kind: 'checkout', branch: 'develop' }), ['switch', 'develop'])
   assert.deepEqual(args({ kind: 'checkoutRemote', remoteBranch: 'origin/feat/x', local: 'feat/x' }), [
-    'switch', '-c', 'feat/x', '--track', 'origin/feat/x'
+    'switch', '-c', 'feat/x', '--track', 'refs/remotes/origin/feat/x'
   ])
   assert.deepEqual(args({ kind: 'checkoutDetached', hash: 'abc1234' }), ['switch', '--detach', 'abc1234'])
   assert.deepEqual(args({ kind: 'checkoutTag', name: 'v1.2.0' }), ['switch', '--detach', 'refs/tags/v1.2.0'])

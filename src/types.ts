@@ -8,17 +8,25 @@ export interface Ref {
   kind: RefKind
 }
 
+export interface AuthorAvatar {
+  seed: number
+  github?: string
+}
+
 export interface Commit {
   hash: string
   shortHash: string
   parents: string[]
   author: string
+  avatar?: AuthorAvatar
   /** ms since the epoch */
   authoredAt: number
   subject: string
   refs: Ref[]
   /** In search results: the line of the body that matched, when the subject alone did not. */
   excerpt?: string
+  /** Reachable only through remote refs, not a local branch, tag, or HEAD. */
+  remoteOnly?: true
 }
 
 /** git's status letters: added, modified, deleted, renamed, copied, type changed, unmerged, unknown. */
@@ -37,6 +45,23 @@ export interface FileChange {
   /** The commit to diff this file in, when it is not the one the list belongs to. */
   rev?: string
 }
+
+export interface FileRevision { commit: Commit; file: FileChange }
+export type FileHistoryLoad = { ok: true; revisions: FileRevision[]; hasMore: boolean } | { ok: false; message: string }
+
+export interface BlameLine {
+  hash: string
+  line: number
+  author: string
+  subject: string
+  text: string
+}
+export type FileBlameLoad = { ok: true; lines: BlameLine[]; truncated: boolean } | { ok: false; message: string }
+export type FileContentLoad = { ok: true; base64: string; name: string } | { ok: false; message: string }
+export type FileLfsLoad = { ok: true; pointer: { oid: string; size: number } | null } | { ok: false; message: string }
+export type DesktopResult = { ok: true; location?: 'orca' | 'external' } | { ok: false; message: string }
+export type DesktopAction = { kind: 'terminal' | 'folder' } | { kind: 'reveal' | 'open' | 'openWith'; file: string } |
+  { kind: 'externalDiff'; target: DiffTarget }
 
 /** One entry of `git stash list`. */
 export interface Stash {
@@ -75,15 +100,30 @@ export interface CommitDetails {
   filesTruncated: boolean
 }
 
-/** Everything not committed yet: index and working tree against HEAD, plus untracked files. */
+/** Index against HEAD, and working tree against the index (including untracked files). */
 export interface WorktreeChanges {
-  /** The commit the changes are compared against. */
-  head: string
-  files: FileChange[]
-  filesTruncated: boolean
+  head: string | null
+  headMessage: string
+  staged: FileChangeList
+  unstaged: FileChangeList
 }
 
+export interface FileChangeList { files: FileChange[]; truncated: boolean }
+
 export type WorktreeLoad = { ok: true; changes: WorktreeChanges } | { ok: false; message: string }
+
+export interface FileConflict {
+  file: string
+  token: string
+  base: boolean
+  ours: string | null
+  theirs: string | null
+  text: string | null
+  markerSize: number
+  embedded: boolean
+}
+
+export type ConflictLoad = { ok: true; conflict: FileConflict } | { ok: false; message: string }
 
 export type DetailsLoad = { ok: true; details: CommitDetails } | { ok: false; message: string }
 
@@ -140,6 +180,12 @@ export type StatusLoad = { ok: true; status: RepoStatus } | { ok: false; message
  * (src/actions.ts) after validating every name and hash; the panel never sends raw arguments.
  */
 export type GitAction =
+  | { kind: 'restoreFile'; file: string; rev: string }
+  | { kind: 'resolveConflict'; file: string; token: string; choice: 'ours' | 'theirs' | 'text'; text?: string }
+  | { kind: 'mergeExternal' }
+  | { kind: 'stageFiles' | 'unstageFiles'; paths?: string[] }
+  | { kind: 'discardFiles'; head: string | null; staged: boolean; paths: string[]; untracked: string[] }
+  | { kind: 'commitChanges'; head: string | null; branch: string | null; subject: string; description: string; amend: boolean }
   // Branches and tags
   | { kind: 'checkout'; branch: string }
   | { kind: 'checkoutRemote'; remoteBranch: string; local: string }
@@ -240,6 +286,8 @@ export type SearchLoad = { ok: true; commits: Commit[]; /** More matched than we
 export interface DiffTarget {
   rev: string
   file: string
+  /** For the worktree revision only. Older callers may still request the combined diff. */
+  layer?: 'staged' | 'unstaged'
   /** Source path of a rename or copy. */
   from?: string
 }

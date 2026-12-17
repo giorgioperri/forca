@@ -49,6 +49,8 @@ export const ICONS = {
   pull: 'M8 2.5v9M4.5 8L8 11.5 11.5 8',
   push: 'M8 13.5v-9M4.5 8L8 4.5 11.5 8',
   stash: 'M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9.5h3',
+  folder: 'M2 4h4.5l1.5 2H14v7H2z',
+  terminal: 'M2 3h12v10H2zM4.7 6l2 2-2 2M8.5 10h3',
   warning: 'M8 2.5l6 11H2zM8 7v3M8 12h.01',
   check: 'M3.5 8.5l3 3 6-7',
   search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14',

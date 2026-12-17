@@ -39,7 +39,7 @@
     <div class="repository-view">
       <nav class="ref-nav" id="ref-nav" aria-label="Repository navigation" hidden>
         <div class="history-modes">
-          <button id="local-changes" type="button" hidden>Local Changes</button>
+          <button id="local-changes" type="button" aria-pressed="false">Local Changes</button>
           <button id="all-commits" type="button" aria-pressed="true">All Commits</button>
         </div>
         <div class="ref-filter">
@@ -67,11 +67,11 @@
       </nav>
       <div class="history-main">
         <div class="history" id="history">
-          <div class="columns" id="columns" aria-hidden="true" hidden>
-            <span class="subject">Graph / Subject</span>
-            <span class="author">Author</span>
-            <span class="hash">SHA</span>
-            <span class="date">Date</span>
+          <div class="columns" id="columns" hidden>
+            <div class="subject">Graph / Subject</div>
+            <div class="author">Author</div>
+            <div class="hash">SHA</div>
+            <div class="date">Date</div>
           </div>
           <main class="list" id="list" tabindex="0" aria-label="Commits">
             <svg class="graph" id="graph" aria-hidden="true"></svg>

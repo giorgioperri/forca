@@ -1,5 +1,5 @@
 // Panel <-> worker contract, shared by the panel and src/worker.ts.
-import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GitAction, GraphLoad, RefTargetsLoad, RefsLoad, SearchLoad, SearchScope, StatusLoad, WorktreeLoad } from './types'
+import type { ActionResult, Candidate, ConflictLoad, DesktopAction, DesktopResult, DetailsLoad, DiffLoad, DiffTarget, FileBlameLoad, FileContentLoad, FileHistoryLoad, FileLfsLoad, GitAction, GraphLoad, RefTargetsLoad, RefsLoad, SearchLoad, SearchScope, StatusLoad, WorktreeLoad } from './types'
 
 declare module 'orca' {
   interface PluginRequests {
@@ -18,14 +18,22 @@ declare module 'orca' {
      * `remotes: false` leaves out what only remote branches reach; `scope: 'branch'` searches only what HEAD reaches.
      */
     'graph.search': { input: { path: string; query: string; remotes?: boolean; scope?: SearchScope }; output: SearchLoad }
-    /** One file's diff, for the diff view: a commit against its first parent, or the working tree against HEAD. */
+    /** An optional small image for an author whose commit records a public GitHub account. */
+    'author.avatar': { input: { account: string } | { path: string; hash: string }; output: { image: string | null } }
+    /** One file's diff: a commit against its first parent, or the requested worktree layer. */
     'file.diff': { input: { path: string } & DiffTarget; output: DiffLoad }
+    'file.conflict': { input: { path: string; file: string }; output: ConflictLoad }
+    'file.history': { input: { path: string; rev: string; file: string; limit: number }; output: FileHistoryLoad }
+    'file.blame': { input: { path: string; rev: string; file: string }; output: FileBlameLoad }
+    'file.content': { input: { path: string; rev: string; file: string }; output: FileContentLoad }
+    'file.lfs': { input: { path: string; rev: string; file: string }; output: FileLfsLoad }
+    'repo.desktop': { input: { path: string; action: DesktopAction }; output: DesktopResult }
     /**
      * Full message, author/committer and changed files of one commit in a repo `graph.load` returned.
      * For a stash, `untracked` is its untracked-files commit, whose files are added to the list.
      */
     'commit.details': { input: { path: string; hash: string; untracked?: string }; output: DetailsLoad }
-    /** Uncommitted changes (staged, unstaged, untracked) against HEAD, as a file list. */
+    /** Separate staged and unstaged file lists, including untracked files on the unstaged side. */
     'worktree.changes': { input: { path: string }; output: WorktreeLoad }
     /** Branch, upstream, ahead/behind, uncommitted changes and any stopped merge or rebase. */
     'repo.status': { input: { path: string }; output: StatusLoad }
@@ -35,7 +43,7 @@ declare module 'orca' {
     'refs.targets': { input: { path: string }; output: RefTargetsLoad }
     /** Runs one git action in the background, without prompts. */
     'git.run': { input: { path: string; action: GitAction }; output: ActionResult }
-    /** Runs a remote action in a new Orca terminal of the workspace, where git can ask for credentials. */
+    /** Runs a remote action or the configured merge tool in a new Orca terminal. */
     'git.terminal': { input: { path: string; action: GitAction }; output: { ok: true } | { ok: false; message: string } }
   }
   interface PluginPanelEvents {

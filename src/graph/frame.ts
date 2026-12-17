@@ -5,6 +5,9 @@ export interface Disposable {
 }
 
 export interface FrameOrca {
+  files?: {
+    saveAs(options: { suggestedName: string; mimeType: string; data: ArrayBuffer }): Promise<{ status: 'saved' | 'cancelled' }>
+  }
   host: {
     call(method: string, params?: unknown): Promise<any>
     has?(method: string): boolean

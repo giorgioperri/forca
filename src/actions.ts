@@ -1,6 +1,7 @@
 // Git actions as data: validation and the exact git arguments for each. Pure and free of Node
 // APIs, so the worker runs it, the panel shares its checks, and `node --test` covers it.
 import type { GitAction, Operation } from './types'
+import { isSafeRelPath } from './target.ts'
 
 /** A full or abbreviated commit hash. */
 export const isHash = (value: string) => /^[0-9a-f]{4,64}$/i.test(value)
@@ -53,6 +54,8 @@ export function changesWorktree(action: GitAction): boolean {
     case 'stashApply':
     case 'stashPop':
     case 'stashBranch':
+    case 'discardFiles':
+    case 'restoreFile':
     case 'pull':
     case 'merge':
     case 'rebase':
@@ -75,9 +78,17 @@ export function changesWorktree(action: GitAction): boolean {
 export interface BuildContext {
   /** Remote names of the repository; remote actions must name one of them. */
   remotes: readonly string[]
+  conflictSideMissing?: boolean
 }
 
-export type Built = { ok: true; args: string[] } | { ok: false; message: string }
+export type Built = { ok: true; args: string[]; after?: string[] } | { ok: false; message: string }
+
+function filePaths(paths: unknown): paths is string[] {
+  return Array.isArray(paths) && paths.every((path) => typeof path === 'string' && isSafeRelPath(path) &&
+    !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.'))
+}
+
+const literalFiles = (paths: string[]) => paths.map((path) => `:(top,literal)${path}`)
 
 const OPERATION_COMMAND: Record<Operation, string> = {
   merge: 'merge',
@@ -99,13 +110,61 @@ export function buildArgs(action: GitAction, ctx: BuildContext): Built {
     Number.isInteger(index) && index >= 0 && index < 10000 ? hash(of) : `Not a stash: "${index}"`
 
   switch (action.kind) {
+    case 'restoreFile': {
+      const error = hash(action.rev)
+      return error || !filePaths([action.file]) ? bad(error ?? 'Invalid file path.') :
+        ok('restore', `--source=${action.rev}`, '--worktree', '--', ...literalFiles([action.file]))
+    }
+    case 'mergeExternal':
+      return ok('mergetool')
+    case 'resolveConflict': {
+      if (!filePaths([action.file]) || !/^[a-f0-9]{64}$/.test(action.token)) return bad('The conflict target is invalid.')
+      const paths = literalFiles([action.file])
+      const add = ['add', '--', ...paths]
+      if (action.choice === 'text') {
+        if (typeof action.text !== 'string' || action.text.includes('\0') || new TextEncoder().encode(JSON.stringify(action.text)).byteLength > 48 * 1024) {
+          return bad('The merge result is too large for the built-in editor.')
+        }
+        return { ok: true, args: add }
+      }
+      if (action.choice !== 'ours' && action.choice !== 'theirs') return bad('Choose a side or enter the merged text.')
+      if (ctx.conflictSideMissing) return ok('rm', '-f', '--', ...paths)
+      return { ok: true, args: ['checkout', `--${action.choice}`, '--', ...paths], after: add }
+    }
+    case 'stageFiles':
+    case 'unstageFiles': {
+      const stage = action.kind === 'stageFiles'
+      if (action.paths === undefined) return stage ? ok('add', '-A') : ok('reset', '--', ':/')
+      if (!filePaths(action.paths) || action.paths.length === 0) return bad('Select valid files first.')
+      return stage ? ok('add', '-A', '--', ...literalFiles(action.paths)) : ok('reset', '--', ...literalFiles(action.paths))
+    }
+    case 'discardFiles': {
+      const { paths, untracked, staged, head } = action
+      if (!filePaths(paths) || !filePaths(untracked) || paths.length + untracked.length === 0 ||
+        typeof staged !== 'boolean' || (staged && untracked.length > 0)) return bad('Select valid files to discard.')
+      if (staged && head === null) return ok('rm', '-f', '--', ...literalFiles(paths))
+      const clean = ['clean', '-f', '--', ...literalFiles(untracked)]
+      if (paths.length === 0) return { ok: true, args: clean }
+      const args = ['restore', ...(staged ? ['--source=HEAD', '--staged'] : []), '--worktree', '--', ...literalFiles(paths)]
+      return untracked.length ? { ok: true, args, after: clean } : { ok: true, args }
+    }
+    case 'commitChanges': {
+      const { subject, description, amend, head } = action
+      if (typeof subject !== 'string' || typeof description !== 'string' || typeof amend !== 'boolean' ||
+        /[\x00-\x1f\x7f]/.test(subject) || description.includes('\0') || subject.length > 1000 || description.length > 16000) {
+        return bad('Enter a one-line subject and a description of at most 16,000 characters.')
+      }
+      if (amend && !head) return bad('There is no commit to amend.')
+      if (!subject.trim()) return bad('Enter a commit subject.')
+      return ok('commit', ...(amend ? ['--amend'] : []), '-m', subject.trim(), ...(description.trim() ? ['-m', description.trim()] : []))
+    }
     case 'checkout': {
       const error = ref(action.branch, 'branch')
       return error ? bad(error) : ok('switch', action.branch)
     }
     case 'checkoutRemote': {
       const error = check(ref(action.remoteBranch, 'remote branch'), ref(action.local, 'branch'))
-      return error ? bad(error) : ok('switch', '-c', action.local, '--track', action.remoteBranch)
+      return error ? bad(error) : ok('switch', '-c', action.local, '--track', `refs/remotes/${action.remoteBranch}`)
     }
     case 'checkoutDetached': {
       const error = hash(action.hash)

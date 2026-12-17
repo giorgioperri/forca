@@ -1,5 +1,6 @@
 // Which file's diff to show: checked by the worker before any of it reaches git arguments.
 // Pure and free of Node APIs: the worker and the panel both use it, and `node --test` covers it.
+import type { FileChange } from './types.ts'
 
 /** `rev` of the uncommitted changes: the working tree against HEAD. */
 export const WORKTREE_REV = 'worktree'
@@ -13,3 +14,6 @@ export function isSafeRelPath(path: string): boolean {
   if (/^([\\/]|[A-Za-z]:)/.test(path)) return false
   return !path.split(/[\\/]/).includes('..')
 }
+
+export const changedPaths = (files: FileChange[]): string[] =>
+  [...new Set(files.flatMap((file) => file.from ? [file.from, file.path] : [file.path]))]

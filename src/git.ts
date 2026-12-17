@@ -7,12 +7,15 @@ import { join } from 'node:path'
 import { uncPath, WSL_EXE, withWslEnv, wslGitArgs, wslTarget } from './wsl.ts'
 import { excerptOf, hashPrefix, hasAllTerms } from './search.ts'
 import { WORKTREE_REV } from './target.ts'
+import { authorAvatar, githubRepository } from './avatars.ts'
 import type {
   Commit,
+  BlameLine,
   CommitDetails,
   DiffTarget,
   FileChange,
   FileDiff,
+  FileRevision,
   FileStatus,
   Operation,
   Ref,
@@ -26,13 +29,19 @@ import type {
 
 const FIELD = '\x1f'
 const RECORD = '\x1e'
-// hash, short hash, parents, author, author time (unix s), decorations, subject
-const FORMAT = ['%H', '%h', '%P', '%an', '%at', '%D', '%s'].join('%x1f') + '%x1e'
+// hash, short hash, parents, author, author email, author time, decorations, subject
+const COMMIT_FIELDS = ['%H', '%h', '%P', '%an', '%ae', '%at', '%D', '%s']
+const FORMAT = COMMIT_FIELDS.join('%x1f') + '%x1e'
 
 /** A path git printed for `cwd`'s repository, as Node's `fs` on this machine can open it. */
 async function fsPath(cwd: string, gitPath: string): Promise<string> {
   const target = await wslTarget(cwd)
   return target ? uncPath(target.distro, gitPath) : gitPath
+}
+
+export async function gitRoot(cwd: string, signal?: AbortSignal): Promise<string> {
+  const root = await git(cwd, ['rev-parse', '--show-toplevel'], signal)
+  return fsPath(cwd, root.replace(/\r?\n$/, ''))
 }
 
 /**
@@ -46,10 +55,10 @@ async function gitCommand(cwd: string, args: string[]): Promise<{ file: string; 
   return { file: 'git', argv: ['-C', cwd, ...base], via: 'local' }
 }
 
-export async function git(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
+export async function git(cwd: string, args: string[], signal?: AbortSignal, stdin?: string): Promise<string> {
   const { file, argv } = await gitCommand(cwd, args)
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       file,
       argv,
       { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true, signal },
@@ -58,6 +67,20 @@ export async function git(cwd: string, args: string[], signal?: AbortSignal): Pr
         else resolve(stdout)
       }
     )
+    if (stdin !== undefined) {
+      child.stdin?.on('error', () => {}) // execFile reports the underlying process failure
+      child.stdin?.end(stdin)
+    }
+  })
+}
+
+export async function gitBytes(cwd: string, args: string[], maxBuffer: number, signal?: AbortSignal): Promise<Buffer> {
+  const { file, argv } = await gitCommand(cwd, args)
+  return new Promise((resolve, reject) => {
+    execFile(file, argv, { encoding: 'buffer', maxBuffer, windowsHide: true, signal }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr.toString('utf8').trim() || error.message))
+      else resolve(stdout)
+    })
   })
 }
 
@@ -180,16 +203,24 @@ export async function remoteNames(cwd: string): Promise<string[]> {
   return (await git(cwd, ['remote'])).split(/\r?\n/).filter(Boolean)
 }
 
-export async function readGitHubRemotes(cwd: string, names: string[], signal?: AbortSignal): Promise<string[]> {
+export async function readGitHubRepositories(cwd: string, names: string[], signal?: AbortSignal): Promise<{ name: string; repository: string }[]> {
   const matches = await Promise.all(names.map(async (name) => {
     // get-url resolves Git's insteadOf rules, including SSH shortcuts for GitHub.
     const url = (await git(cwd, ['remote', 'get-url', '--', name], signal).catch(() => '')).trim()
-    const host = url.includes('://')
-      ? URL.parse(url)?.hostname
-      : /^(?:[^@/:]+@)?([^/:]+):[^/]/.exec(url)?.[1]
-    return /^(?:ssh\.)?github\.com$/i.test(host ?? '') ? name : null
+    const repository = githubRepository(url)
+    return repository ? { name, repository } : null
   }))
-  return matches.filter((name): name is string => name !== null)
+  return matches.filter((match) => match !== null)
+}
+
+export async function readCommitAuthorEmail(cwd: string, hash: string, signal: AbortSignal): Promise<string> {
+  return (await git(cwd, ['show', '-s', '--format=%ae', `${hash}^{commit}`, '--'], signal)).trim()
+}
+
+export async function publishedAuthorCommit(cwd: string, email: string, remote: string, signal: AbortSignal): Promise<string | null> {
+  if (!email) return null
+  const commit = (await git(cwd, ['log', '-1', '--format=%H', '--fixed-strings', `--author=<${email}>`, `--remotes=${remote}`, '--'], signal)).trim()
+  return FULL_HASH.test(commit) ? commit : null
 }
 
 const STASH_FORMAT = ['%H', '%P', '%ct', '%gs'].join('%x1f') + '%x1e'
@@ -339,12 +370,13 @@ function parseLog(out: string, remotes: readonly string[]): (Commit & { body: st
     .map((record) => record.replace(/^\r?\n/, ''))
     .filter((record) => record.length > 0)
     .map((record) => {
-      const [hash, shortHash, parents, author, at, refs, subject, ...body] = record.split(FIELD)
+      const [hash, shortHash, parents, author, email, at, refs, subject, ...body] = record.split(FIELD)
       return {
         hash,
         shortHash,
         parents: parents ? parents.split(' ') : [],
         author,
+        avatar: authorAvatar(author, email),
         authoredAt: Number(at) * 1000,
         subject,
         refs: parseRefs(refs, remotes),
@@ -353,7 +385,7 @@ function parseLog(out: string, remotes: readonly string[]): (Commit & { body: st
     })
 }
 
-const SEARCH_FORMAT = ['%H', '%h', '%P', '%an', '%at', '%D', '%s', '%b'].join('%x1f') + '%x1e'
+const SEARCH_FORMAT = [...COMMIT_FIELDS, '%b'].join('%x1f') + '%x1e'
 
 /**
  * Commits that have every term in their message, or that a branch or tag having every term
@@ -393,7 +425,8 @@ export async function searchCommits(
     if (!found.has(commit.hash) && names.some((ref) => hasAllTerms(ref.name, terms))) found.set(commit.hash, commit)
   }
   const commits = [...found.values()].sort((a, b) => b.authoredAt - a.authoredAt)
-  return { commits: commits.slice(0, opts.limit), truncated: commits.length > opts.limit }
+  const page = commits.slice(0, opts.limit)
+  return { commits: showRemotes && opts.scope !== 'branch' ? await markRemoteOnly(cwd, page, signal) : page, truncated: commits.length > opts.limit }
 }
 
 /**
@@ -420,7 +453,7 @@ async function commitByHash(
     if (opts.scope === 'branch') return null
     const refs = ['refs/heads', 'refs/tags', ...(opts.showRemotes ? ['refs/remotes'] : [])]
     const reaching = await git(cwd, ['for-each-ref', '--count=1', `--contains=${commit.hash}`, '--format=%(refname)', ...refs], signal)
-    return reaching.trim() ? commit : null
+    return reaching.trim() ? (await markRemoteOnly(cwd, [commit], signal))[0] : null
   } catch {
     return null // unknown or ambiguous
   }
@@ -443,9 +476,19 @@ export async function readCommits(
     ['log', ...logScope(opts.showRemotes ?? true), '--topo-order', `--skip=${opts.skip}`, `--max-count=${opts.limit}`, `--format=${FORMAT}`],
     signal
   ).catch(noCommits)
-  return parseLog(out, opts.remotes).map(({ body: _, ...commit }) => commit)
+  const commits = parseLog(out, opts.remotes).map(({ body: _, ...commit }) => commit)
+  return opts.showRemotes !== false && opts.remotes.length > 0 ? markRemoteOnly(cwd, commits, signal) : commits
 }
 
+async function markRemoteOnly(cwd: string, commits: Commit[], signal?: AbortSignal): Promise<Commit[]> {
+  if (commits.length === 0) return commits
+  // Ask Git for ancestry of the visible commits minus all locally backed history. Decorations
+  // alone cannot distinguish remote-only commits between branch tips and their shared ancestors.
+  const tips = commits.map((commit) => commit.hash).join('\n') + '\n'
+  const out = await git(cwd, ['rev-list', '--stdin', '--not', ...logScope(false)], signal, tips)
+  const remoteOnly = new Set(out.split(/\r?\n/))
+  return commits.map((commit) => remoteOnly.has(commit.hash) ? { ...commit, remoteOnly: true } : commit)
+}
 // hash, parents, author name/email/time, committer name/email/time, then the raw message last
 // (it may contain anything, so everything after the 8th separator is the message).
 const DETAILS_FORMAT = ['%H', '%P', '%an', '%ae', '%at', '%cn', '%ce', '%ct', '%B'].join('%x1f')
@@ -530,6 +573,85 @@ export async function readCommitDetails(
   }
 }
 
+/** Follow one literal path from the selected revision through renames. */
+export async function readFileHistory(cwd: string, rev: string, file: string, limit: number, signal?: AbortSignal): Promise<{ revisions: FileRevision[]; hasMore: boolean }> {
+  const { hash } = await resolveCommit(cwd, rev, signal)
+  const root = await gitRoot(cwd, signal)
+  const remotes = await remoteNames(cwd)
+  const format = `%x1e${COMMIT_FIELDS.join('%x1f')}`
+  const out = await git(root, ['--literal-pathspecs', 'log', '--follow', '-M', `--max-count=${limit + 1}`,
+    '--name-status', '-z', `--format=${format}`, hash, '--', file], signal)
+  const revisions: FileRevision[] = []
+  for (const record of out.split(RECORD)) {
+    if (!record) continue
+    const [meta, ...names] = record.split('\0')
+    const commit = parseLog(meta, remotes)[0]
+    if (!commit) continue
+    const code = names[0]?.trim()[0]
+    const status = (code && STATUSES.has(code) ? code : 'M') as FileStatus
+    const renamed = status === 'R' || status === 'C'
+    const path = (renamed ? names[2] : names[1]) || file
+    revisions.push({
+      commit,
+      file: { path, status, added: null, deleted: null, ...(renamed && names[1] ? { from: names[1] } : {}) }
+    })
+  }
+  return { revisions: revisions.slice(0, limit), hasMore: revisions.length > limit }
+}
+
+export async function readFileBlame(cwd: string, rev: string, file: string, signal?: AbortSignal): Promise<{ lines: BlameLine[]; truncated: boolean }> {
+  const { hash, path, object } = await fileObject(cwd, rev, file, signal)
+  if ((await git(cwd, ['cat-file', '-s', object], signal)).trim() === '0') return { lines: [], truncated: false }
+  const root = await gitRoot(cwd, signal)
+  const out = await git(root, ['--literal-pathspecs', 'blame', '--line-porcelain', '-L', '1,501', hash, '--', path], signal)
+  if (out.includes('\0')) throw new Error('Blame is only available for text files.')
+  const lines: BlameLine[] = []
+  let row: BlameLine | null = null
+  let budget = 550_000
+  for (const line of out.split('\n')) {
+    const header = /^([a-f0-9]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(line)
+    if (header) row = { hash: header[1], line: Number(header[2]), author: '', subject: '', text: '' }
+    else if (row && line.startsWith('author ')) row.author = line.slice(7)
+    else if (row && line.startsWith('summary ')) row.subject = line.slice(8)
+    else if (row && line.startsWith('\t')) {
+      row.text = line.slice(1)
+      budget -= Buffer.byteLength(JSON.stringify(row))
+      if (lines.length === 500 || budget < 0) return { lines, truncated: true }
+      lines.push(row)
+      row = null
+    }
+  }
+  return { lines, truncated: false }
+}
+
+/** Resolve a file in a commit, using its first parent when this commit deletes it. */
+export async function fileObject(cwd: string, rev: string, path: string, signal?: AbortSignal, useParent = true): Promise<{ hash: string; path: string; object: string }> {
+  const { hash, parents } = await resolveCommit(cwd, rev, signal)
+  for (const candidate of useParent && parents.length ? [hash, parents[0]] : [hash]) {
+    const object = (await git(cwd, ['rev-parse', '--verify', '--quiet', `${candidate}:${path}`], signal).catch(() => '')).trim()
+    if (FULL_HASH.test(object) && (await git(cwd, ['cat-file', '-t', object], signal)).trim() === 'blob') return { hash: candidate, path, object }
+  }
+  throw new Error('This revision does not contain a file at that path.')
+}
+
+export async function readFileVersion(cwd: string, rev: string, path: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  const { object } = await fileObject(cwd, rev, path, signal)
+  const size = Number((await git(cwd, ['cat-file', '-s', object], signal)).trim())
+  if (!Number.isFinite(size) || size > maxBytes) throw new Error('This file is too large to export through the panel.')
+  return gitBytes(cwd, ['cat-file', 'blob', object], Math.max(maxBytes, 1), signal)
+}
+
+export async function readLfsPointer(cwd: string, rev: string, path: string, signal?: AbortSignal): Promise<{ oid: string; size: number } | null> {
+  const { object } = await fileObject(cwd, rev, path, signal)
+  const size = Number((await git(cwd, ['cat-file', '-s', object], signal)).trim())
+  if (!Number.isFinite(size) || size > 1024) return null
+  const pointer = await git(cwd, ['cat-file', 'blob', object], signal)
+  if (!/^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\n/.test(pointer)) return null
+  const oid = /^oid sha256:([a-f0-9]{64})\r?$/m.exec(pointer)?.[1]
+  const bytes = Number(/^size (\d+)\r?$/m.exec(pointer)?.[1])
+  return oid && Number.isSafeInteger(bytes) ? { oid, size: bytes } : null
+}
+
 // Untracked files have no numstat; count their lines here, up to this size.
 const MAX_COUNTED_BYTES = 1024 * 1024
 
@@ -549,32 +671,41 @@ async function countLines(path: string): Promise<number | null> {
   }
 }
 
-/**
- * Everything not committed yet: staged and unstaged changes against HEAD in one diff (like
- * `git diff HEAD`), then the untracked files that `.gitignore` doesn't exclude.
- */
+export async function readWorktreeLayers(cwd: string, signal?: AbortSignal): Promise<{ staged: FileChange[]; unstaged: FileChange[]; untracked: string[] }> {
+  const read = (flags: string[]) => git(cwd, ['diff', ...flags, '--no-relative', '-z', '-M', '--raw', '--numstat', '--', ':/'], signal).then(parseDiffTree)
+  const [staged, unstaged, others] = await Promise.all([
+    read(['--cached']),
+    read([]),
+    git(cwd, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ':/'], signal)
+  ])
+  const conflicts = new Map([...staged, ...unstaged].filter((file) => file.status === 'U').map((file) => [file.path, file]))
+  return {
+    staged: staged.filter((file) => !conflicts.has(file.path)),
+    unstaged: [...conflicts.values(), ...unstaged.filter((file) => !conflicts.has(file.path))],
+    untracked: others.split('\0').filter(Boolean)
+  }
+}
+
 export async function readWorktreeChanges(cwd: string, maxFiles: number, signal?: AbortSignal): Promise<WorktreeChanges> {
-  const [head, diff, others, top] = await Promise.all([
-    git(cwd, ['rev-parse', '--verify', 'HEAD'], signal),
-    git(cwd, ['diff', 'HEAD', '-z', '-M', '--raw', '--numstat'], signal),
-    git(cwd, ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ':/'], signal),
+  const [{ staged, unstaged, untracked }, last, top] = await Promise.all([
+    readWorktreeLayers(cwd, signal),
+    git(cwd, ['log', '-1', '--format=%H%x00%B'], signal).catch(noCommits),
     git(cwd, ['rev-parse', '--show-toplevel'], signal)
   ])
-  const files = parseDiffTree(diff)
-  const root = await fsPath(cwd, top.trim())
-  const untracked = others.split('\0').filter(Boolean)
-  const room = Math.max(0, maxFiles - files.length)
+  const [head, ...message] = last.split('\0')
+  const root = await fsPath(cwd, top.replace(/\r?\n$/, ''))
+  const room = Math.max(0, maxFiles - unstaged.length)
   const counted = await Promise.all(
     untracked.slice(0, room).map(async (path): Promise<FileChange> => {
       const added = await countLines(join(root, path))
       return { status: 'A', path, added, deleted: added === null ? null : 0, untracked: true }
     })
   )
-  const all = files.concat(counted)
   return {
-    head: head.trim(),
-    files: all.slice(0, maxFiles),
-    filesTruncated: files.length + untracked.length > maxFiles
+    head: head || null,
+    headMessage: message.join('\0').trimEnd(),
+    staged: { files: staged.slice(0, maxFiles), truncated: staged.length > maxFiles },
+    unstaged: { files: unstaged.slice(0, maxFiles).concat(counted), truncated: unstaged.length + untracked.length > maxFiles }
   }
 }
 
@@ -617,7 +748,7 @@ export async function readFileDiff(
   signal?: AbortSignal,
   maxPatch = MAX_PATCH
 ): Promise<FileDiff> {
-  const { rev, file, from } = target
+  const { rev, file, from, layer } = target
   // Pathspecs are relative to cwd, which may sit below the repository root.
   const prefix = (await git(cwd, ['rev-parse', '--show-prefix'], signal)).trim()
   const up = prefix.split('/').filter(Boolean).map(() => '../').join('')
@@ -628,9 +759,10 @@ export async function readFileDiff(
   let newRev: string | null
   let command: (context: number) => string[]
   if (rev === WORKTREE_REV) {
-    oldRev = (await git(cwd, ['rev-parse', '--verify', 'HEAD'], signal)).trim()
-    newRev = null
-    command = (context) => ['--literal-pathspecs', 'diff', 'HEAD', ...options(context), '--', ...paths]
+    oldRev = layer === 'unstaged' ? 'Index' : (await git(cwd, ['log', '-1', '--format=%H'], signal).catch(noCommits)).trim() || null
+    newRev = layer === 'staged' ? 'Index' : null
+    const base = layer === 'staged' ? ['--cached'] : layer === 'unstaged' || !oldRev ? [] : ['HEAD']
+    command = (context) => ['--literal-pathspecs', 'diff', ...base, ...options(context), '--', ...paths]
   } else {
     const { hash: full, parents } = await resolveCommit(cwd, rev, signal)
     const parent = parents[0]
@@ -648,7 +780,7 @@ export async function readFileDiff(
     paths = [up + file]
     patch = await git(cwd, command(WHOLE_FILE), signal)
   }
-  if (patch === '' && rev === WORKTREE_REV) {
+  if (patch === '' && rev === WORKTREE_REV && layer !== 'staged') {
     const others = await git(cwd, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '--', up + file], signal)
     if (others.trim() !== '') {
       const top = (await git(cwd, ['rev-parse', '--show-toplevel'], signal)).trim()

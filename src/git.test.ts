@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parsePatch } from './diff.ts'
 import { buildArgs } from './actions.ts'
-import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readGitHubRemotes, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
+import { git, parseDiffTree, parseRefList, parseStatus, publishedAuthorCommit, readCommitAuthorEmail, readCommitDetails, readCommits, readFileBlame, readFileDiff, readFileHistory, readFileVersion, readGitHubRepositories, readLfsPointer, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
+import type { GitAction } from './types.ts'
 
 const Z = '0000000000000000000000000000000000000000'
 const raw = (status: string) => `:100644 100644 ${Z} ${Z} ${status}`
@@ -57,7 +58,7 @@ test('status counts staged, unstaged, untracked and conflicted paths', () => {
   assert.equal(detached.upstream, null)
 })
 
-test('worktree changes list staged, unstaged and untracked files against HEAD', async () => {
+test('worktree changes separate the index from unstaged and untracked files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'finline-wt-'))
   try {
     const run = (...args: string[]) => git(dir, args)
@@ -69,6 +70,8 @@ test('worktree changes list staged, unstaged and untracked files against HEAD', 
     await writeFile(join(dir, '.gitignore'), 'ignored.txt\n')
     await run('add', '.')
     await run('commit', '-q', '-m', 'init')
+    await writeFile(join(dir, 'kept.txt'), 'a\nb\nstaged\n')
+    await run('add', 'kept.txt')
     await writeFile(join(dir, 'kept.txt'), 'a\nb\nc\n') // unstaged edit
     await writeFile(join(dir, 'staged.txt'), 'one\n')
     await run('add', 'staged.txt')
@@ -78,18 +81,21 @@ test('worktree changes list staged, unstaged and untracked files against HEAD', 
     await writeFile(join(dir, 'ignored.txt'), 'nope\n')
 
     const changes = await readWorktreeChanges(join(dir, 'sub'), 100) // from a subfolder too
-    const byPath = Object.fromEntries(changes.files.map((f) => [f.path, f]))
-    assert.deepEqual(Object.keys(byPath).sort(), ['gone.txt', 'kept.txt', 'staged.txt', 'sub/new.txt'])
-    assert.deepEqual(byPath['kept.txt'], { status: 'M', path: 'kept.txt', added: 1, deleted: 0 })
-    assert.deepEqual(byPath['staged.txt'], { status: 'A', path: 'staged.txt', added: 1, deleted: 0 })
+    const byPath = Object.fromEntries(changes.unstaged.files.map((f) => [f.path, f]))
+    assert.deepEqual(Object.keys(byPath).sort(), ['gone.txt', 'kept.txt', 'sub/new.txt'])
+    assert.deepEqual(byPath['kept.txt'], { status: 'M', path: 'kept.txt', added: 1, deleted: 1 })
+    assert.deepEqual(changes.staged.files.map(({ path }) => path), ['kept.txt', 'staged.txt'])
     assert.deepEqual(byPath['gone.txt'], { status: 'D', path: 'gone.txt', added: 0, deleted: 1 })
     assert.deepEqual(byPath['sub/new.txt'], { status: 'A', path: 'sub/new.txt', added: 3, deleted: 0, untracked: true })
-    assert.match(changes.head, /^[0-9a-f]{40}$/)
-    assert.equal(changes.filesTruncated, false)
+    assert.match(changes.head ?? '', /^[0-9a-f]{40}$/)
+    assert.equal(changes.unstaged.truncated, false)
+    assert.equal(changes.headMessage, 'init')
+    assert.match((await readFileDiff(dir, { rev: 'worktree', layer: 'staged', file: 'kept.txt' })).patch, /\+staged/)
+    assert.match((await readFileDiff(dir, { rev: 'worktree', layer: 'unstaged', file: 'kept.txt' })).patch, /-staged/)
 
     const capped = await readWorktreeChanges(dir, 2)
-    assert.equal(capped.files.length, 2)
-    assert.equal(capped.filesTruncated, true)
+    assert.equal(capped.unstaged.files.length, 2)
+    assert.equal(capped.unstaged.truncated, true)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -130,6 +136,50 @@ test('stashes are listed apart from the graph, with their base and untracked fil
     // The graph has the real commit only: no stash, no helper commits.
     assert.deepEqual((await readCommits(dir, { skip: 0, limit: 10, remotes: [] })).map((c) => c.hash), [head])
     assert.equal((await readStashes(dir, 1)).length, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('file actions use exact paths, preserve the index on unstaged discard, and can commit and amend', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forca-file-actions-'))
+  try {
+    const run = (...args: string[]) => git(dir, args)
+    const act = async (action: GitAction) => {
+      const built = buildArgs(action, { remotes: [] })
+      assert.ok(built.ok)
+      await run(...built.args)
+      if (built.after) await run(...built.after)
+    }
+    await run('init', '-q', '-b', 'main')
+    await run('config', 'user.email', 'test@example.com')
+    await run('config', 'user.name', 'Test')
+    const file = 'a[1].txt'
+    await writeFile(join(dir, file), 'initial\n')
+    await writeFile(join(dir, 'a1.txt'), 'outside selection\n')
+    await writeFile(join(dir, 'before-first-commit.txt'), 'discard this staged addition\n')
+    await act({ kind: 'stageFiles', paths: ['before-first-commit.txt'] })
+    await act({ kind: 'discardFiles', head: null, staged: true, paths: ['before-first-commit.txt'], untracked: [] })
+    await assert.rejects(access(join(dir, 'before-first-commit.txt')))
+    await act({ kind: 'stageFiles', paths: [file] })
+    assert.deepEqual((await readWorktreeChanges(dir, 100)).staged.files.map((item) => item.path), [file])
+    await act({ kind: 'unstageFiles', paths: [file] })
+    assert.equal((await readWorktreeChanges(dir, 100)).staged.files.length, 0)
+    await act({ kind: 'stageFiles' })
+    const commit = { kind: 'commitChanges', head: null, branch: 'main', subject: 'Initial subject', description: 'Description', amend: false } as const
+    await act(commit)
+    const head = (await run('rev-parse', 'HEAD')).trim()
+    await writeFile(join(dir, file), 'staged\n')
+    await act({ kind: 'stageFiles', paths: [file] })
+    await writeFile(join(dir, file), 'unstaged\n')
+    await writeFile(join(dir, 'temporary.txt'), 'discard this\n')
+    await act({ kind: 'discardFiles', head, staged: false, paths: [file], untracked: ['temporary.txt'] })
+    assert.equal(await readFile(join(dir, file), 'utf8'), 'staged\n')
+    await assert.rejects(access(join(dir, 'temporary.txt')))
+    assert.equal(await readFile(join(dir, 'a1.txt'), 'utf8'), 'outside selection\n')
+    await act({ ...commit, head, amend: true, subject: 'Amended subject' })
+    assert.equal((await run('rev-list', '--count', 'HEAD')).trim(), '1')
+    assert.equal((await readWorktreeChanges(dir, 100)).headMessage, 'Amended subject\n\nDescription')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -257,7 +307,9 @@ test('GitHub remote badges use the resolved hostname and return names only', asy
     await run('config', 'url.https://github.com/.insteadOf', 'gh:')
     await run('remote', 'add', 'other', 'https://github.com@elsewhere.example/owner/repo.git')
     await run('remote', 'add', 'local', '/tmp/github.com/repo.git')
-    assert.deepEqual(await readGitHubRemotes(dir, ['origin', 'ssh', 'alias', 'other', 'local', 'missing']), ['origin', 'ssh', 'alias'])
+    const github = await readGitHubRepositories(dir, ['origin', 'ssh', 'alias', 'other', 'local', 'missing'])
+    assert.deepEqual(github.map(({ name }) => name), ['origin', 'ssh', 'alias'])
+    assert.equal(github[0].repository, 'owner/repo')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -294,6 +346,7 @@ test('search finds commits by subject, body and branch name, and remote branches
     await run('branch', 'feature/parser-rewrite')
     const third = await commit('c', 'Unrelated work')
     await run('switch', '-q', '-c', 'side', first)
+    const hiddenAncestor = await commit('between', 'An undecorated remote ancestor')
     const away = await commit('d', 'Parser only on the remote')
     await run('update-ref', 'refs/remotes/origin/far', away)
     await run('switch', '-q', 'main')
@@ -330,7 +383,12 @@ test('search finds commits by subject, body and branch name, and remote branches
 
     const all = await readCommits(dir, { skip: 0, limit: 10, remotes: ['origin'] })
     const local = await readCommits(dir, { skip: 0, limit: 10, remotes: ['origin'], showRemotes: false })
-    assert.ok(all.some((c) => c.hash === away))
+    const signal = AbortSignal.timeout(5000)
+    const email = await readCommitAuthorEmail(dir, third, signal)
+    assert.equal(await publishedAuthorCommit(dir, email, 'origin', signal), away)
+    assert.equal(await publishedAuthorCommit(dir, 'someone-else@example.com', 'origin', signal), null)
+    assert.deepEqual(all.filter((c) => c.remoteOnly).map((c) => c.hash), [away, hiddenAncestor])
+    assert.equal((await searchCommits(dir, ['far'], opts)).commits[0]?.remoteOnly, true)
     assert.ok(!local.some((c) => c.hash === away))
     assert.equal(local.length, 3)
   } finally {
@@ -460,6 +518,41 @@ test('file diff follows a rename', async () => {
       { kind: '-', text: 'four' },
       { kind: '+', text: 'FOUR' }
     ])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('file history follows a rename and blame and export still work at a deleted revision', async () => {
+  const { dir, root, head } = await diffRepo()
+  const run = (...args: string[]) => git(dir, args)
+  try {
+    const history = await readFileHistory(dir, head, 'new-name.txt', 1)
+    assert.equal(history.hasMore, true)
+    assert.deepEqual(history.revisions.map(({ commit, file }) => [commit.hash, file.path, file.from]), [
+      [head, 'new-name.txt', 'old-name.txt']
+    ])
+    await run('rm', '-q', 'new-name.txt')
+    await run('commit', '-qm', 'delete')
+    const deletion = (await run('rev-parse', 'HEAD')).trim()
+    const all = await readFileHistory(dir, deletion, 'new-name.txt', 10)
+    assert.deepEqual(all.revisions.map(({ commit, file }) => [commit.hash, file.status, file.path]), [
+      [deletion, 'D', 'new-name.txt'], [head, 'R', 'new-name.txt'], [root, 'A', 'old-name.txt']
+    ])
+    const blame = await readFileBlame(dir, deletion, 'new-name.txt')
+    assert.deepEqual(blame.lines.map(({ hash, text }) => [hash, text]), [
+      [root, 'one'], [root, 'two'], [root, 'three'], [head, 'FOUR']
+    ])
+    assert.equal((await readFileVersion(dir, deletion, 'new-name.txt', 1024)).toString(), 'one\ntwo\nthree\nFOUR\n')
+    await assert.rejects(readFileVersion(dir, deletion, 'new-name.txt', 3), /too large/)
+    assert.equal((await readFileHistory(dir, head, '[id].tsx', 10)).revisions.length, 2)
+    const oid = 'a'.repeat(64)
+    await writeFile(join(dir, 'archive.dat'), `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize 12345\n`)
+    await run('add', 'archive.dat')
+    await run('commit', '-qm', 'save pointer')
+    const tip = (await run('rev-parse', 'HEAD')).trim()
+    assert.deepEqual(await readLfsPointer(dir, tip, 'archive.dat'), { oid, size: 12345 })
+    assert.equal(await readLfsPointer(dir, tip, '[id].tsx'), null)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

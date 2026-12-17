@@ -42,6 +42,7 @@ export interface DiffView {
   /** Shows a file's diff; `returnFocus` gets the focus back when the view closes. */
   open(request: DiffRequest, returnFocus?: HTMLElement): void
   close(): void
+  dispose(): void
   isOpen(): boolean
   /** Reloads a diff of the uncommitted changes of `path`; a commit's diff never changes. */
   refreshWorktree(path: string): void
@@ -85,7 +86,7 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
     b.type = 'button'
     b.setAttribute('aria-label', label)
     b.append(icon(path))
-    tooltip(b, () => ({ label }))
+    tooltip(b, () => ({ label: b.getAttribute('aria-label') ?? label }))
     return b
   }
   const backEl = button(PATHS.back, 'Back to the commits (Esc)')
@@ -365,7 +366,7 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
   async function load(again: boolean): Promise<void> {
     if (!request) return
     const mine = ++seq
-    const { path, rev, file, from } = request
+    const { path, rev, file, from, layer } = request
     if (!again) {
       renderPath(file, from)
       statEl.hidden = true
@@ -374,7 +375,7 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
     }
     let result: DiffLoad
     try {
-      result = await orca.plugin.request('file.diff', { path, rev, file, ...(from === undefined ? {} : { from }) })
+      result = await orca.plugin.request('file.diff', { path, rev, file, ...(from === undefined ? {} : { from }), ...(layer ? { layer } : {}) })
     } catch (error) {
       const e = error as { code?: string; message?: string }
       result = { ok: false, message: `${e.code ?? 'error'}: ${e.message ?? String(error)}` }
@@ -386,7 +387,7 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
 
   // Resizing rewraps the lines, which moves every change, and may switch one column for two.
   let frame = 0
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (node.hidden || !shown || bodyEl.hidden) return
@@ -394,7 +395,8 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
       if (wants !== split) render(shown, true)
       else drawMap()
     })
-  }).observe(node)
+  })
+  observer.observe(node)
 
   /** Code in the font of Orca's own editor, when the host can tell. */
   async function applyTypography(): Promise<void> {
@@ -409,8 +411,9 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
     }
   }
   void applyTypography()
+  let typography: { dispose(): void } | undefined
   try {
-    orca.on('editor.typography.changed', () => void applyTypography())
+    typography = orca.on('editor.typography.changed', () => void applyTypography())
   } catch {
     // Not every host delivers this event to panels.
   }
@@ -433,15 +436,17 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
   // Escape goes back to the list. A menu or dialog that handled it already marked it; marking it
   // here keeps the panel's own Escape (which closes the details) from acting too, since this
   // listener is added first.
-  document.addEventListener('keydown', (event) => {
-    if (options.embedded || event.key !== 'Escape' || node.hidden || event.defaultPrevented) return
+  const onKeydown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || node.hidden || event.defaultPrevented || document.querySelector('dialog[open]')) return
     event.preventDefault()
     close()
-  })
+  }
+  if (!options.embedded) document.addEventListener('keydown', onKeydown)
 
   return {
     node,
     open(next: DiffRequest, focus?: HTMLElement): void {
+      backEl.setAttribute('aria-label', next.rev === WORKTREE_REV ? 'Back to Local Changes (Esc)' : 'Back to the commits (Esc)')
       request = next
       returnTo = focus ?? null
       shown = null
@@ -453,6 +458,13 @@ export function createDiffView(options: { onToggle?(open: boolean): void; embedd
       if (!options.embedded) rowsEl.focus({ preventScroll: true })
     },
     close,
+    dispose() {
+      close()
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      typography?.dispose()
+      document.removeEventListener('keydown', onKeydown)
+    },
     isOpen: () => !node.hidden,
     refreshWorktree(path: string): void {
       if (request?.rev === WORKTREE_REV && request.path === path && !node.hidden) void load(true)

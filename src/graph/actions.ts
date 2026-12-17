@@ -1,7 +1,7 @@
 // Git actions from the panel: context menus for commits and refs, the fetch/pull/push toolbar,
 // the banner for a stopped merge or rebase, and the confirm → run → report flow they share.
 import { buildArgs, changesWorktree, isRefName } from '../actions.ts'
-import type { ActionResult, Commit, GitAction, Operation, Ref, RefTarget, RefsLoad, RepoStatus, Stash } from '../types.ts'
+import type { ActionResult, Commit, DesktopAction, DesktopResult, GitAction, Operation, Ref, RefTarget, RefsLoad, RepoStatus, Stash } from '../types.ts'
 import { el, icon, ICONS } from './dom.ts'
 import { orca } from './frame.ts'
 import { openDialog, openMenu, toast, tooltip, type DialogSpec, type MenuEntry, type MenuOptions, type TipSpec, type Values } from './overlay.ts'
@@ -10,6 +10,7 @@ import { openDialog, openMenu, toast, tooltip, type DialogSpec, type MenuEntry, 
 export interface ActionHost {
   repoPath(): string | null
   status(): RepoStatus | null
+  openConflicts(): void
   /** Re-reads status now (uncommitted changes are not watched) and redraws toolbar and banner. */
   loadStatus(): Promise<RepoStatus | null>
   refresh(): Promise<void>
@@ -30,7 +31,8 @@ const ACTION_TIMEOUT_MS = 130_000
 /** The command line an action runs, as the worker builds it; null for an action it would refuse. */
 function commandOf(action: GitAction, remotes: readonly string[]): string | null {
   const built = buildArgs(action, { remotes })
-  return built.ok ? `git ${built.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}` : null
+  const format = (args: string[]) => `git ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`
+  return built.ok ? [format(built.args), ...(built.after ? [format(built.after)] : [])].join(' && ') : null
 }
 
 function setBusy(on: boolean): void {
@@ -131,11 +133,20 @@ async function inTerminal(action: GitAction): Promise<void> {
   if (!path) return
   try {
     const result = await orca.plugin.request('git.terminal', { path, action })
-    if (result.ok) toast({ tone: 'info', title: 'Opened in a terminal', detail: 'Forca refreshes when it finishes.' })
+    if (result.ok) toast({ tone: 'info', title: 'Opened in a terminal', detail: 'Forca refreshes as the repository changes.' })
     else toast({ tone: 'error', title: 'Could not open a terminal', detail: result.message })
   } catch (error) {
     toast({ tone: 'error', title: 'Could not open a terminal', detail: (error as Error).message })
   }
+}
+
+export function openExternalMerge(path: string): void {
+  if (host.repoPath() === path) void inTerminal({ kind: 'mergeExternal' })
+}
+
+export function resolveConflict(path: string, action: Extract<GitAction, { kind: 'resolveConflict' }>): Promise<boolean> {
+  if (host.repoPath() !== path) return Promise.resolve(false)
+  return perform(action, { busy: `Resolving ${action.file}…`, done: `Resolved ${action.file}` })
 }
 
 // ---- Confirmation ----------------------------------------------------------------------------
@@ -226,7 +237,7 @@ async function worktreeWarnings(action: GitAction): Promise<string[]> {
       status.unstaged && `${status.unstaged} modified`,
       status.untracked && `${status.untracked} untracked`
     ].filter(Boolean)
-    if (action.kind === 'stashPush') {
+    if (action.kind === 'stashPush' || action.kind === 'discardFiles') {
       // The changes are what it is about.
     } else if (action.kind === 'reset' && action.mode === 'hard' && changed > 0) {
       warnings.push(`The worktree has uncommitted changes (${parts.join(', ')}). A hard reset throws them away.`)
@@ -275,7 +286,7 @@ const pickRemote = (values: Values, status: RepoStatus) => String(values.remote 
 
 // ---- Shared flows ----------------------------------------------------------------------------
 
-async function copy(text: string, what: string): Promise<void> {
+export async function copy(text: string, what: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text)
   } catch {
@@ -287,6 +298,32 @@ async function copy(text: string, what: string): Promise<void> {
     area.remove()
   }
   toast({ tone: 'success', title: `Copied ${what}`, detail: clip(text, 80) })
+}
+
+export const fileManagerName = /^Win/i.test(navigator.platform) ? 'Explorer' :
+  /^Mac/i.test(navigator.platform) ? 'Finder' : 'Files'
+
+export async function desktopAction(path: string, action: DesktopAction): Promise<void> {
+  try {
+    const result: DesktopResult = await orca.plugin.request('repo.desktop', { path, action }, { timeoutMs: 115_000 })
+    if (!result.ok) toast({ tone: 'error', title: 'Could not open', detail: result.message })
+    else if (result.location === 'orca') toast({ tone: 'success', title: 'Terminal opened in Orca' })
+  } catch (error) {
+    toast({ tone: 'error', title: 'Could not open', detail: (error as Error).message })
+  }
+}
+
+export function restoreFile(path: string, rev: string, file: string): Promise<boolean> {
+  if (host.repoPath() !== path) return Promise.resolve(false)
+  return guarded({
+    title: `Reset file to ${short(rev)}?`,
+    text: `Replace the working copy of ${file}. Any unstaged edits to that file will be lost. The index stays unchanged.`,
+    confirm: 'Reset File',
+    danger: true,
+    always: true,
+    build: () => ({ kind: 'restoreFile', file, rev }),
+    labels: () => ({ busy: 'Restoring file…', done: `Restored ${file}` })
+  })
 }
 
 function mergeFlow(ref: string, label: string, current: string): Promise<boolean> {
@@ -404,9 +441,14 @@ export function pull(mode: 'ff-only' | 'rebase' | 'merge' = 'ff-only'): Promise<
   })
 }
 
-export async function push(): Promise<boolean> {
+export async function push(expected?: { path: string; branch: string }): Promise<boolean> {
+  const path = host.repoPath()
   const status = await host.loadStatus()
-  if (!status) return false
+  if (!status || path !== host.repoPath()) return false
+  if (expected && (path !== expected.path || status.branch !== expected.branch)) {
+    toast({ tone: 'warning', title: 'Commit saved locally', detail: 'The checkout changed before the push.' })
+    return false
+  }
   const branch = status.branch
   if (!branch) {
     toast({ tone: 'warning', title: 'HEAD is detached', detail: 'Check out a branch, or create one here, to push it.' })
@@ -447,10 +489,48 @@ export async function push(): Promise<boolean> {
       ],
       confirm: 'Continue'
     })
-    if (!answer) return false
+    if (!answer || path !== host.repoPath()) return false
     return answer.how === 'force' ? forcePush() : pull()
   }
   return perform({ kind: 'push', force: false }, { busy: `Pushing ${branch}…`, done: `Pushed ${branch}` })
+}
+
+export function stageChanges(kind: 'stageFiles' | 'unstageFiles', paths?: string[]): Promise<boolean> {
+  const stage = kind === 'stageFiles'
+  return perform({ kind, ...(paths ? { paths } : {}) }, {
+    busy: stage ? 'Staging changes…' : 'Unstaging changes…',
+    done: stage ? 'Staged changes' : 'Unstaged changes'
+  })
+}
+
+export function discardChanges(action: Extract<GitAction, { kind: 'discardFiles' }>, files: string[]): Promise<boolean> {
+  const names = files.slice(0, 8).join('\n') + (files.length > 8 ? `\nand ${files.length - 8} more` : '')
+  const effect = action.staged
+    ? action.head ? 'Restore the selected files to HEAD, removing their staged changes.' : 'Remove the selected staged files from disk and from the index.'
+    : 'Restore selected tracked files from the index, keeping staged changes.'
+  return guarded({
+    title: `Discard changes in ${files.length === 1 ? '1 file' : `${files.length} files`}?`,
+    text: `${effect}${action.untracked.length ? ' Selected untracked files will be permanently deleted.' : ''}\n\n${names}`,
+    confirm: 'Discard changes',
+    danger: true,
+    always: true,
+    build: () => action,
+    labels: () => ({ busy: 'Discarding changes…', done: 'Discarded selected changes' })
+  })
+}
+
+export async function commitChanges(action: Extract<GitAction, { kind: 'commitChanges' }>, andPush: boolean): Promise<boolean> {
+  const path = host.repoPath()
+  const committed = await guarded({
+    title: andPush ? 'Amend and push' : 'Amend the last commit',
+    text: 'Amending replaces the last commit with a new commit.',
+    confirm: action.amend ? 'Amend' : 'Commit',
+    always: action.amend,
+    build: () => action,
+    labels: () => ({ busy: action.amend ? 'Amending commit…' : 'Committing changes…', done: action.amend ? 'Amended commit' : 'Committed changes' })
+  })
+  if (committed && andPush && path && action.branch) await push({ path, branch: action.branch })
+  return committed
 }
 
 function forcePush(): Promise<boolean> {
@@ -741,18 +821,46 @@ async function deleteBranchFlow(name: string, twins: string[]): Promise<void> {
   }
 }
 
-function checkoutRemoteFlow(fullName: string, remotes: readonly string[]): Promise<boolean> {
+function checkoutRemoteFlow(fullName: string, remotes: readonly string[], branches: readonly RefTarget[] = []): Promise<boolean> {
   const split = splitRemote(fullName, remotes)
   if (!split) return Promise.resolve(false)
   return guarded({
-    title: `Check out ${fullName}`,
-    text: `Creates a local branch that tracks ${fullName}.`,
-    confirm: 'Check out',
+    title: 'Track Remote Branch',
+    text: `Create and check out a local branch that tracks ${fullName}.`,
+    confirm: 'Track',
     offerStash: `Before switching to ${split.branch}`,
-    fields: [{ kind: 'text', id: 'local', label: 'Local branch name', value: split.branch, validate: refNameCheck('branch') }],
+    fields: [{
+      kind: 'text', id: 'local', label: 'Local branch', value: split.branch,
+      validate: (name) => refNameCheck('branch')(name) ?? (branches.some((branch) => branch.name === name.trim()) ? 'That local branch already exists.' : null)
+    }],
     build: (v) => ({ kind: 'checkoutRemote', remoteBranch: fullName, local: String(v.local).trim() }),
     labels: (v) => ({ busy: `Checking out ${fullName}…`, done: `Checked out ${String(v.local).trim()}` })
   })
+}
+
+export async function checkoutSidebarBranch(ref: RefTarget, branches: RefTarget[], at: { x: number; y: number }, options: MenuOptions): Promise<void> {
+  const path = host.repoPath()
+  const status = host.status() ?? await host.loadStatus()
+  if (!path || path !== host.repoPath() || !status) return
+  const stopped = stoppedOperation()
+  if (stopped) {
+    toast({ tone: 'warning', title: 'Cannot check out', detail: stopped })
+    return
+  }
+  const checkout = (name: string) => {
+    if (host.repoPath() === path && name !== status.branch) void checkoutFlow(name)
+  }
+  if (ref.kind === 'branch') checkout(ref.name)
+  if (ref.kind !== 'remote') return
+  const tracking = branches.filter((branch) => branch.upstream === `refs/remotes/${ref.name}`)
+  const current = tracking.find((branch) => branch.name === status.branch)
+  if (current) return
+  if (tracking.length === 1) checkout(tracking[0].name)
+  else if (tracking.length > 1) {
+    openMenu([{ heading: `Branches tracking ${ref.name}` }, ...tracking.map((branch) => ({ label: branch.name, run: () => checkout(branch.name) }))], at, options)
+  } else {
+    await checkoutRemoteFlow(ref.name, status.remotes, branches)
+  }
 }
 
 function remoteBranchEntries(fullName: string, status: RepoStatus): MenuEntry[] {
@@ -854,7 +962,8 @@ export function stashFlow(): Promise<boolean> {
 export function worktreeMenu(at: { x: number; y: number }, options?: MenuOptions): void {
   const status = host.status()
   if (!status) return
-  const blocked = stoppedOperation() || (status.conflicts > 0 ? 'Resolve the conflicts first' : false)
+  const blocked = stoppedOperation() || (status.conflicts > 0 && 'Resolve the conflicts first') ||
+    (status.staged + status.unstaged + status.untracked === 0 && 'Nothing to stash')
   openMenu([{ heading: 'Uncommitted changes' }, { label: 'Stash changes…', disabled: blocked, run: () => void stashFlow() }], at, options)
 }
 
@@ -1005,19 +1114,31 @@ export function createToolbar(): { node: HTMLElement; render(status: RepoStatus 
   const node = el('div', 'toolbar')
   node.setAttribute('role', 'toolbar')
   node.setAttribute('aria-label', 'Git actions')
-  const button = (label: string, path: string, run: () => void) => {
+  const button = (label: string, path: string, run: () => void, group = node) => {
     const b = el('button', 'tool')
     b.type = 'button'
     const count = el('span', 'count')
     b.append(icon(path), el('span', 'tool-label', label), count)
     b.addEventListener('click', run)
-    node.append(b)
+    group.append(b)
     return { b, count }
   }
   const fetchButton = button('Fetch', ICONS.fetch, () => void fetchAll())
   const pullButton = button('Pull', ICONS.pull, () => void pull())
   const pushButton = button('Push', ICONS.push, () => void push())
   const stashButton = button('Stash', ICONS.stash, () => void stashFlow())
+  const desktop = el('div', 'toolbar-desktop')
+  const open = (kind: 'folder' | 'terminal') => {
+    const path = host.repoPath()
+    if (path) void desktopAction(path, { kind })
+  }
+  const folderButton = button(fileManagerName, ICONS.folder, () => open('folder'), desktop)
+  const terminalButton = button('Terminal', ICONS.terminal, () => open('terminal'), desktop)
+  folderButton.b.setAttribute('aria-label', `Open repository in ${fileManagerName}`)
+  terminalButton.b.setAttribute('aria-label', 'Open repository in Terminal')
+  tooltip(folderButton.b, () => ({ label: `Open repository in ${fileManagerName}` }))
+  tooltip(terminalButton.b, () => ({ label: 'Open a terminal in this repository' }))
+  node.append(desktop)
   let last: RepoStatus | null = null
   const changeCount = (status: RepoStatus) => status.staged + status.unstaged + status.untracked
   // At most 3 characters: the toolbar's label breakpoint in style.css fits no wider count, and
@@ -1080,34 +1201,34 @@ const OPERATION_LABEL: Record<Operation, string> = {
 /** The bar under the header while a merge, rebase, cherry-pick or revert waits on the person. */
 export function renderBanner(node: HTMLElement, status: RepoStatus | null): void {
   const operation = status?.operation
-  if (!status || !operation) {
+  if (!status || (!operation && !status.conflicts)) {
     node.hidden = true
     node.replaceChildren()
     return
   }
-  const label = OPERATION_LABEL[operation]
+  const label = operation ? OPERATION_LABEL[operation] : 'Merge conflict'
   const text = el('div', 'banner-text')
-  text.append(el('strong', '', `${label} in progress`))
+  if (status.conflicts) text.append(icon(ICONS.warning))
+  text.append(el('strong', '', operation ? `${label} in progress` : label))
   text.append(
     el(
       'span',
       '',
       status.conflicts > 0
-        ? ` · ${status.conflicts} conflicted file${status.conflicts === 1 ? '' : 's'}: resolve, stage, then continue`
+        ? ` · Resolve ${status.conflicts} conflicted file${status.conflicts === 1 ? '' : 's'}${operation ? ' before continuing' : ''}.`
         : ' · no conflicts left: continue when ready'
     )
   )
-  const proceed = el('button', 'button primary', 'Continue')
+  const proceed = el('button', 'button primary', status.conflicts ? 'Resolve' : 'Continue')
   proceed.type = 'button'
-  proceed.disabled = status.conflicts > 0
-  if (proceed.disabled) proceed.title = 'Resolve and stage the conflicted files first'
-  proceed.addEventListener('click', () =>
-    void perform({ kind: 'continue', operation }, { busy: `Continuing the ${operation}…`, done: `${label} continued` })
-  )
+  proceed.addEventListener('click', () => {
+    if (status.conflicts) host.openConflicts()
+    else if (operation) void perform({ kind: 'continue', operation }, { busy: `Continuing the ${operation}…`, done: `${label} continued` })
+  })
   const abort = el('button', 'button', 'Abort')
   abort.type = 'button'
-  abort.addEventListener('click', () =>
-    void guarded({
+  abort.addEventListener('click', () => {
+    if (operation) void guarded({
       title: `Abort the ${operation}`,
       text: `Puts the branch back where it was before the ${operation} started. Conflict resolutions so far are lost.`,
       confirm: 'Abort',
@@ -1116,9 +1237,10 @@ export function renderBanner(node: HTMLElement, status: RepoStatus | null): void
       build: () => ({ kind: 'abort', operation }),
       labels: () => ({ busy: `Aborting the ${operation}…`, done: `${label} aborted` })
     })
-  )
+  })
   const buttons = el('div', 'banner-buttons')
-  buttons.append(proceed, abort)
+  if (operation) buttons.append(abort)
+  buttons.append(proceed)
   node.replaceChildren(text, buttons)
   node.hidden = false
 }

@@ -23,12 +23,16 @@ import type {
   WorktreeChanges,
   WorktreeLoad
 } from '../types.ts'
-import { checkoutRow, commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
+import { checkoutRow, checkoutSidebarBranch, commitMenu, createToolbar, initActions, initBranchSwitcher, refMenu, renderBanner, stashMenu, worktreeMenu } from './actions.ts'
 import { createDiffView, type DiffView } from './diffview.ts'
+import { bindFileMenu } from './file-menu.ts'
 import { currentBranchIcon, el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
 import { orca } from './frame.ts'
 import { initInspectorResize } from './inspector-resize.ts'
 import { closeMenu, openMenu, toast, tooltip, type MenuEntry, type MenuOptions } from './overlay.ts'
+import { createWorktreeView } from './worktree.ts'
+import { createColumnResize, initHistoryColumnResize } from './column-resize.ts'
+import { renderAuthorAvatar, resetHistoryAvatars } from './author-avatar.ts'
 
 const PAGE = 200
 /** The most commits the worker sends for one request (its MAX_LIMIT). */
@@ -70,6 +74,11 @@ const detailsEl = $<HTMLElement>('details')
 const inspectorSplitter = $<HTMLElement>('inspector-splitter')
 const bannerEl = $<HTMLElement>('banner')
 const refNavEl = $<HTMLElement>('ref-nav')
+const repoViewEl = refNavEl.parentElement!
+const repoResizer = createColumnResize(repoViewEl, refNavEl, {
+  key: 'forca.repoSidebarWidth', label: 'Resize repository sidebar', min: 152, max: 420, fraction: 0.42
+})
+refNavEl.after(repoResizer.divider)
 const refFilterEl = $<HTMLInputElement>('ref-filter')
 const refNoteEl = $<HTMLElement>('ref-note')
 const allCommitsEl = $<HTMLButtonElement>('all-commits')
@@ -83,13 +92,14 @@ const refGroups = {
 const headerCheck = currentBranchIcon()
 branchEl.prepend(headerCheck)
 const syncInspectorSize = initInspectorResize(historyEl, columnsEl, inspectorSplitter, detailsEl)
+initHistoryColumnResize(historyEl, columnsEl, listEl)
 
 let repo: RepoInfo | null = null
 /** Commits loaded so far, in `git log` order; paging counts these. */
 let commits: Commit[] = []
 /** Every stash of the repo; each gets a row above the commit it was made on. */
 let stashes: Stash[] = []
-/** What the list shows: the uncommitted-changes row, when there is one, then `commits`. */
+/** What the list shows: commits and stashes, or the current search results. */
 let rows: Commit[] = []
 let hasMore = false
 let selected: string | null = null
@@ -229,6 +239,7 @@ function setQuery(query: string): void {
     }
     return
   }
+  if (selected === WORKTREE) select(null)
   search = { query, terms, results: search?.results ?? [], truncated: false, pending: true, error: null }
   renderSearchState()
   renderList()
@@ -296,6 +307,7 @@ async function showInGraph(hash: string): Promise<void> {
   searchInputEl.value = ''
   setQuery('')
   closeSearch()
+  if (selected === WORKTREE) select(null)
   const shown = () => rows.some((c) => c.hash === hash)
   let stalls = 0
   while (current() && !shown()) {
@@ -304,7 +316,7 @@ async function showInGraph(hash: string): Promise<void> {
       await new Promise((done) => setTimeout(done, 100))
       continue
     }
-    if (!hasMore || hash === WORKTREE) break
+    if (!hasMore) break
     const before = commits.length
     await loadMore()
     if (commits.length === before && ++stalls > 3) break // the pages keep failing
@@ -345,8 +357,8 @@ const navSections = [...refKinds.map(refSection), stashSection]
 let sectionsBeforeFilter: boolean[] | null = null
 
 async function loadRefNav(): Promise<void> {
-  refNavEl.hidden = !wideNav.matches || !repo
-  if (refNavEl.hidden || !repo) return
+  refNavEl.hidden = !repo
+  if (!repo || !wideNav.matches) return
   const { path } = repo
   const mine = ++navSeq
   renderNavModes()
@@ -434,7 +446,16 @@ function renderRefLink(ref: RefTarget, label: string): HTMLButtonElement {
     ? currentBranchIcon()
     : ref.kind === 'remote' && isGitHubRef(ref.name) ? githubIcon() : icon(ICONS[ref.kind])
   button.append(glyph, el('span', '', label))
-  button.addEventListener('click', () => void showInGraph(ref.hash))
+  button.addEventListener('click', (event) => {
+    if (event.detail <= 1) void showInGraph(ref.hash)
+  })
+  if (ref.kind !== 'tag') {
+    button.addEventListener('dblclick', (event) => {
+      event.preventDefault()
+      const branches = navTargets?.ok ? navTargets.refs.filter((item) => item.kind === 'branch') : []
+      void checkoutSidebarBranch(ref, branches, { x: event.clientX, y: event.clientY }, { returnFocus: button })
+    })
+  }
   bindNavMenu(button, (at, options) => {
     // Include same-name remote branches even when the sidebar filter hides them.
     const refs = navTargets?.ok ? navTargets.refs : []
@@ -491,9 +512,8 @@ function renderRefFolders(folder: Folder<RefTarget>, kind: 'branch' | 'remote', 
 }
 
 function renderNavModes(): void {
-  const label = wipLabel()
-  localChangesEl.textContent = label
-  localChangesEl.hidden = !label
+  const count = localChangesCount()
+  localChangesEl.textContent = count ? `Local Changes (${count})` : 'Local Changes'
   localChangesEl.setAttribute('aria-pressed', String(selected === WORKTREE))
   allCommitsEl.setAttribute('aria-pressed', String(selected !== WORKTREE && !search))
 }
@@ -578,6 +598,8 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
     detailsCache.clear()
     diffView.close()
     select(null)
+    worktreeView?.dispose()
+    worktreeView = null
     renderList()
     setStatus(null)
     if (result.reason === 'ambiguous') showPicker(result.message, result.candidates)
@@ -599,6 +621,8 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
     detailsCache.clear()
     diffView.close()
     select(null)
+    worktreeView?.dispose()
+    worktreeView = null
     selectionInitialized = false
     changesFilter = ''
     refFilterEl.value = ''
@@ -637,7 +661,8 @@ const diffView = createDiffView({
     if (!open) {
       listEl.scrollTop = listScroll
       drawGraph()
-      listEl.focus({ preventScroll: true })
+      const focus = selected === WORKTREE ? localChangesEl : listEl
+      focus.focus({ preventScroll: true })
     }
   }
 })
@@ -680,36 +705,21 @@ async function openRepoMenu(): Promise<void> {
 }
 
 function setStatus(next: RepoStatus | null): void {
-  const before = wipLabel()
   status = next
   toolbar.render(status)
   renderBanner(bannerEl, status)
-  if (wipLabel() !== before) renderList()
   renderNavModes()
-  if (selected === WORKTREE && rowOf(WORKTREE)) void loadDetails(WORKTREE)
+  if (selected === WORKTREE) void loadDetails(WORKTREE)
 }
 
-// ---- Uncommitted changes: a row above the commits, linked to HEAD ----------------------------
+// ---- Local Changes view ---------------------------------------------------------------------
 
-/** The uncommitted-changes row's id; never a hex hash, so no git command ever gets it. */
+/** Selection id for the Local Changes view; never a commit hash. */
 const WORKTREE = WORKTREE_REV
 
 /** Files with uncommitted changes (staged, unstaged, untracked, conflicted); 0 when clean. */
-function wipCount(): number {
-  if (!status?.head) return 0
-  return status.staged + status.unstaged + status.untracked + status.conflicts
-}
-
-/** The row's subject, empty without a row; a change means the list has to be redrawn. */
-function wipLabel(): string {
-  const count = wipCount()
-  return count > 0 && commits.length > 0 ? `Local Changes (${count})` : ''
-}
-
-function wipCommit(): Commit | null {
-  const label = wipLabel()
-  if (!label || !status?.head) return null
-  return { hash: WORKTREE, shortHash: '*', parents: [status.head], author: '', authoredAt: 0, subject: label, refs: [] }
+function localChangesCount(): number {
+  return status ? status.staged + status.unstaged + status.untracked + status.conflicts : 0
 }
 
 /** Reads status for the shown repo; the newest answer wins. */
@@ -733,6 +743,14 @@ async function loadStatus(): Promise<RepoStatus | null> {
 initActions({
   repoPath: () => repo?.path ?? null,
   status: () => status,
+  openConflicts: () => {
+    openLocalChanges()
+    focusConflictOnLoad = true
+    if (worktreeView?.node.isConnected) {
+      focusConflictOnLoad = false
+      worktreeView.selectConflict()
+    }
+  },
   loadStatus,
   refresh
 })
@@ -753,7 +771,7 @@ function animateArrivals(shown: Set<string>): void {
   }
   for (const row of nodes) {
     const hash = row.dataset.hash ?? ''
-    if (hash !== WORKTREE && !shown.has(hash)) row.classList.add('fresh')
+    if (!shown.has(hash)) row.classList.add('fresh')
   }
 }
 
@@ -878,11 +896,11 @@ const commitOf = (hash: string | null | undefined) =>
   hash ? (commits.find((c) => c.hash === hash) ?? search?.results.find((c) => c.hash === hash)) : undefined
 
 /**
- * The uncommitted-changes row, then the commits, each stash right above the commit it was made
- * on. A stash whose base is not in the graph (unreachable now) goes last, once all is loaded.
+ * Each stash appears above the commit it was made on. A stash whose base is not in the graph
+ * (unreachable now) goes last, once all is loaded.
  */
-function buildRows(wip: Commit | null): Commit[] {
-  if (stashes.length === 0) return wip ? [wip, ...commits] : commits
+function buildRows(): Commit[] {
+  if (stashes.length === 0) return commits
   const loaded = new Set(commits.map((c) => c.hash))
   const above = new Map<string, Commit[]>()
   const adrift: Commit[] = []
@@ -895,7 +913,7 @@ function buildRows(wip: Commit | null): Commit[] {
       adrift.push(stashCommit(stash, false))
     }
   }
-  const list: Commit[] = wip ? [wip] : []
+  const list: Commit[] = []
   for (const commit of commits) {
     const mine = above.get(commit.hash)
     if (mine) list.push(...mine)
@@ -905,9 +923,10 @@ function buildRows(wip: Commit | null): Commit[] {
 }
 
 function renderList(): void {
+  resetHistoryAvatars()
   // A search lists what it found: those commits are not next to each other in the history, so
   // each is a node on its own, with no lines between them.
-  rows = search ? searchRows(search) : buildRows(wipCommit())
+  rows = search ? searchRows(search) : buildRows()
   layout = layoutGraph(search ? rows.map((commit) => ({ ...commit, parents: [] })) : rows)
   // Without lanes a colour per node would mean nothing.
   if (search) layout = { ...layout, colors: layout.colors.map(() => 0) }
@@ -915,7 +934,6 @@ function renderList(): void {
   // Fit the usual range of histories into a compact gutter; keep dense lanes individually visible.
   laneStep = Math.max(6, Math.min(10, 104 / lanes))
   graphWidth = PAD_X * 2 + lanes * laneStep
-  columnsEl.hidden = rows.length === 0
   if (rows.length === 0) {
     const text = !repo
       ? ''
@@ -939,7 +957,9 @@ function renderList(): void {
     const rowLanes = rightmostLanes(layout)
     rowsEl.replaceChildren(...rows.map((commit, row) => {
       const indent = laneX(rowLanes[row]) + LABEL_OFFSET
-      return commit.hash === WORKTREE ? renderWipRow(commit, indent) : renderRow(commit, indent, layout.colors[row])
+      const node = renderRow(commit, indent, layout.colors[row])
+      node.classList.toggle('striped', row % 2 === 1)
+      return node
     }))
   }
   if (search) moreEl.hidden = true // no paging while a search lists its results; loadMore shows it again
@@ -963,11 +983,10 @@ function drawGraph(): void {
 
   graphEl.setAttribute('width', String(graphWidth))
   graphEl.setAttribute('height', String(rows.length * ROW_H + extra + (hasMore && !search ? ROW_H : 0)))
-  // Rows that are not commits of the history hang from it on a dashed line.
-  const aside = rows.map((c) => c.hash === WORKTREE || c.refs[0]?.kind === 'stash')
+  const isStash = rows.map((commit) => commit.refs[0]?.kind === 'stash')
   const paths = layout.edges.map((edge) => {
     const path = svg('path', { d: edgePath(edge, laneX, y, ROW_H), stroke: laneColor(edge.color) })
-    if (aside[edge.fromRow]) path.classList.add('wip')
+    if (isStash[edge.fromRow]) path.classList.add('stash')
     return path
   })
   nodeEls = rows.map((commit, row) => {
@@ -982,8 +1001,7 @@ function drawGraph(): void {
     })
     node.classList.toggle('head', isHead)
     node.classList.toggle('merge', isMerge)
-    node.classList.toggle('wip', commit.hash === WORKTREE)
-    node.classList.toggle('stash', aside[row] && commit.hash !== WORKTREE)
+    node.classList.toggle('stash', isStash[row])
     node.classList.toggle('hot', row === hotRow)
     node.classList.toggle('picked', commit.hash === selected)
     return node
@@ -1003,6 +1021,7 @@ function renderRow(commit: Commit, indent: number, color: number): HTMLElement {
   const isHead = commit.refs.some((r) => r.kind === 'head' || r.kind === 'detached')
   const isStash = commit.refs[0]?.kind === 'stash'
   const row = el('div', isHead ? 'row head' : isStash ? 'row stash' : 'row')
+  row.classList.toggle('remote-history', commit.remoteOnly === true)
   row.style.paddingLeft = `${indent}px`
   row.dataset.hash = commit.hash
   row.setAttribute('role', 'option')
@@ -1027,65 +1046,72 @@ function renderRow(commit: Commit, indent: number, color: number): HTMLElement {
   const sha = el('span', matchedSha ? 'hash sha-match' : 'hash')
   sha.title = commit.hash
   sha.append(matchedSha ? el('mark', '', commit.shortHash) : commit.shortHash)
-  row.append(el('span', 'author', commit.author), sha, date)
-  return row
-}
-
-/** The uncommitted-changes row: no author, date or hash, just what changed. */
-function renderWipRow(commit: Commit, indent: number): HTMLElement {
-  const row = el('div', 'row wip')
-  row.style.paddingLeft = `${indent}px`
-  row.dataset.hash = commit.hash
-  row.setAttribute('role', 'option')
-  row.setAttribute('aria-selected', String(commit.hash === selected))
-  const parts: string[] = []
-  if (status?.staged) parts.push(`${status.staged} staged`)
-  if (status?.unstaged) parts.push(`${status.unstaged} unstaged`)
-  if (status?.untracked) parts.push(`${status.untracked} untracked`)
-  if (status?.conflicts) parts.push(`${status.conflicts} conflicted`)
-  row.title = `${commit.subject}\n${parts.join(', ')}`
-  row.append(el('span', 'subject', commit.subject), el('span', 'worktree-counts', parts.join(' · ')))
+  const author = el('span', 'author')
+  if (!isStash) author.append(renderAuthorAvatar(commit.author, commit.avatar, avatarCommit(commit.hash)))
+  author.append(el('span', 'author-name', commit.author))
+  row.append(author, sha, date)
   return row
 }
 
 /** What a badge stands for, so right-clicking it opens that ref's menu. */
 const badgeRefs = new WeakMap<Element, { ref: Ref; remotes: string[] }>()
 
+function avatarCommit(hash: string): { path: string; hash: string } | undefined {
+  if (repo) return { path: repo.path, hash }
+}
+
 function isGitHubRef(name: string): boolean {
   return repo?.githubRemotes?.some((remote) => name.startsWith(`${remote}/`)) ?? false
 }
 
-/** Local branches absorb their same-named remote copies on the same commit: `main · origin`. */
+/** A GitHub tracking ref on the same commit gets an icon beside its local branch. */
 function renderRefs(refs: Ref[], color: number): HTMLElement[] {
   const remotes = refs.filter((r) => r.kind === 'remote')
   const absorbed = new Set<Ref>()
   const badges: HTMLElement[] = []
   const badge = (ref: Ref, cls: string, label: string, remoteNames: string[] = []) => {
     const node = el('span', `ref ${cls}`)
-    badgeRefs.set(node, { ref, remotes: remoteNames })
+    const target = { ref, remotes: remoteNames }
+    badgeRefs.set(node, target)
     node.style.color = laneColor(color)
     // Hidden remote branches still reach the menu (push goes to them), just not the badge.
     const shown = showRemotes ? remoteNames : []
+    const githubRemotes = repo?.githubRemotes ?? []
+    const githubTwins = shown.filter((remote) => githubRemotes.includes(remote))
     const title = ref.kind === 'head' ? `${ref.name} (checked out)` : ref.name
     node.title = [title, ...shown.map((r) => `${r}/${ref.name}`)].join(', ')
-    const remoteGitHub = ref.kind === 'remote' && isGitHubRef(ref.name)
-    const glyph = ref.kind === 'head'
-      ? currentBranchIcon()
-      : remoteGitHub ? githubIcon() : icon(ref.kind === 'detached' ? ICONS.locate : ICONS[ref.kind])
-    node.append(glyph, fill(el('span', 'name'), label))
-    for (const remote of shown) {
-      const suffix = el('span', 'remote')
-      if (repo?.githubRemotes?.includes(remote)) suffix.append(githubIcon())
-      suffix.append(el('span', 'remote-name', remote))
-      node.append(suffix)
+    if (ref.kind === 'remote' && isGitHubRef(ref.name)) {
+      const provider = el('span', 'ref-provider')
+      provider.append(githubIcon())
+      node.classList.add('has-provider')
+      node.append(provider)
+    } else if (ref.kind === 'head') {
+      node.append(currentBranchIcon())
+    } else if (githubTwins.length === 0) {
+      node.append(icon(ref.kind === 'detached' ? ICONS.locate : ICONS[ref.kind]))
     }
-    badges.push(node)
+    node.append(fill(el('span', 'name'), label))
+    for (const remote of shown) {
+      if (!githubRemotes.includes(remote)) node.append(el('span', 'remote-name', remote))
+    }
+    if (githubTwins.length === 0) {
+      badges.push(node)
+      return
+    }
+    const group = el('span', 'ref-group')
+    const provider = el('span', 'ref ref-github')
+    provider.style.color = node.style.color
+    provider.title = githubTwins.map((remote) => `${remote}/${ref.name}`).join(', ')
+    provider.append(githubIcon())
+    badgeRefs.set(provider, target)
+    group.append(provider, node)
+    badges.push(group)
   }
   for (const ref of refs) {
     if (ref.kind === 'head' || ref.kind === 'branch') {
       const twins = remotes.filter((r) => r.name.endsWith(`/${ref.name}`))
       twins.forEach((t) => absorbed.add(t))
-      badge(ref, ref.kind, ref.name, twins.map((t) => t.name.slice(0, -ref.name.length - 1)))
+      badge(ref, ref.kind === 'head' ? 'head' : 'local-branch', ref.name, twins.map((t) => t.name.slice(0, -ref.name.length - 1)))
     } else if (ref.kind === 'detached') {
       badge(ref, 'head', 'HEAD')
     }
@@ -1110,10 +1136,12 @@ function shortAge(at: number): string {
 
 const rowOf = (hash: string) => rowsEl.querySelector<HTMLElement>(`.row[data-hash="${hash}"]`)
 
-/** Selects a commit (null closes the details). */
+/** Selects a commit or Local Changes (null closes the view). */
 function select(hash: string | null): void {
   const changed = hash !== selected
+  const leavingLocalChanges = selected === WORKTREE && hash !== WORKTREE
   selected = hash
+  if (hash !== WORKTREE) focusConflictOnLoad = false
   if (hash) selectionInitialized = true
   renderNavModes()
   for (const row of rowsEl.querySelectorAll<HTMLElement>('.row')) {
@@ -1122,10 +1150,15 @@ function select(hash: string | null): void {
   nodeEls.forEach((node, i) => node.classList.toggle('picked', rows[i]?.hash === hash))
   if (!changed) return
   closeChangesPreview()
+  if (leavingLocalChanges) {
+    worktreeView?.closePreview()
+    worktreeView?.setOption(false)
+  }
   changesFileKey = null
   syncChangesPreview = null
   placeDetails()
   void loadDetails(selected)
+  if (leavingLocalChanges) queueMicrotask(maybeLoadMore)
 }
 
 /**
@@ -1150,13 +1183,18 @@ let detailsFor: string | null = null
 
 /** Docks the inspector in a wide panel; in the sidebar it unfolds under the selected row. */
 function placeDetails(): void {
-  const row = selected ? rowOf(selected) : null
-  if (selected && !row) {
+  const local = selected === WORKTREE
+  const row = selected && !local ? rowOf(selected) : null
+  historyEl.classList.toggle('show-local-changes', local)
+  listEl.hidden = local
+  columnsEl.hidden = local || rows.length === 0
+  detailsEl.setAttribute('aria-label', local ? 'Local Changes' : 'Commit details')
+  if (selected && !local && !row) {
     selected = null // gone after a refresh (rebased, branch deleted)
     renderNavModes()
   }
-  if (dockDetails.matches) {
-    if (!row) {
+  if (local || dockDetails.matches) {
+    if (!local && !row) {
       hideDetails()
       return
     }
@@ -1171,7 +1209,7 @@ function placeDetails(): void {
     detailsEl.classList.add('docked')
     if (detailsEl.parentElement !== historyEl) historyEl.append(detailsEl)
     detailsEl.hidden = false
-    inspectorSplitter.hidden = false
+    inspectorSplitter.hidden = local
     syncInspectorSize()
     drawGraph()
     return
@@ -1234,7 +1272,7 @@ function morphDetails(render: () => void): void {
   detailsOpening = false
   detailsEl.style.height = ''
   render()
-  if (!dockDetails.matches) tweenHeight(detailsEl, from, detailsEl.offsetHeight)
+  if (selected !== WORKTREE && !dockDetails.matches) tweenHeight(detailsEl, from, detailsEl.offsetHeight)
 }
 
 // ---- Commit details ------------------------------------------------------------------------
@@ -1294,23 +1332,24 @@ async function loadWorktree(mine: number, path: string): Promise<void> {
   }
 }
 
+let worktreeView: ReturnType<typeof createWorktreeView> | null = null
+let focusConflictOnLoad = false
+
 function renderWorktree(changes: WorktreeChanges): void {
-  const info = el('div', 'details-info')
-  const meta = el('dl', 'details-meta')
-  const field = (label: string, value: Node) => {
-    const dd = el('dd', '')
-    dd.append(value)
-    meta.append(el('dt', '', `${label}:`), dd)
+  if (!repo) return
+  worktreeView ??= createWorktreeView({
+    path: repo.path,
+    wide: () => dockDetails.matches,
+    renderFile,
+    renderTree: (files, makeFile) => renderFolderContents(buildTree(files, (file) => file.path), makeFile),
+    openDiff: (file, layer, opener) => openDiff(file, WORKTREE, opener, layer)
+  })
+  if (worktreeView.node.parentElement !== detailsEl) detailsEl.replaceChildren(detailsControls(), worktreeView.node)
+  worktreeView.update(changes, status)
+  if (focusConflictOnLoad) {
+    focusConflictOnLoad = false
+    worktreeView.selectConflict()
   }
-  field('Compared to', parentLink(changes.head))
-  if (status) {
-    field('Staged', el('span', '', String(status.staged)))
-    field('Unstaged', el('span', '', String(status.unstaged)))
-    field('Untracked', el('span', '', String(status.untracked)))
-    if (status.conflicts > 0) field('Conflicts', el('span', '', String(status.conflicts)))
-  }
-  info.append(meta)
-  renderInspector(info, changes.files, changes.filesTruncated, WORKTREE)
 }
 
 /** Top-right of the details: the row's actions (⋯) and close. */
@@ -1327,7 +1366,7 @@ function detailsControls(tabs?: HTMLElement): HTMLElement {
   const close = el('button', 'icon details-close')
   close.type = 'button'
   close.title = 'Close (Esc)'
-  close.setAttribute('aria-label', 'Close commit details')
+  close.setAttribute('aria-label', selected === WORKTREE ? 'Close Local Changes' : 'Close commit details')
   close.append(icon(ICONS.close))
   close.addEventListener('click', () => {
     select(null)
@@ -1371,7 +1410,7 @@ function renderDetails(d: CommitDetails): void {
   } else {
     field('Commit', el('span', 'mono', d.hash))
     if (d.parents.length > 0) field(d.parents.length > 1 ? 'Parents' : 'Parent', ...d.parents.map(parentLink))
-    field('Author', ...person(d.author, d.authorEmail))
+    field('Author', renderAuthorAvatar(d.author, commitOf(d.hash)?.avatar, avatarCommit(d.hash), false), ...person(d.author, d.authorEmail))
     field('Author Date', el('span', '', fullDate(d.authoredAt)))
     field('Committer', ...person(d.committer, d.committerEmail))
     field('Committer Date', el('span', '', fullDate(d.committedAt)))
@@ -1463,7 +1502,7 @@ function mountChanges(panel: HTMLElement, files: FileChange[], truncated: boolea
     )
     summary.title = commit.subject
   } else {
-    summary.textContent = rev === WORKTREE ? 'Local Changes' : 'Stash'
+    summary.textContent = 'Stash'
   }
   const split = el('div', 'changes-split')
   const filesPane = el('div', 'changes-files')
@@ -1531,7 +1570,14 @@ function mountChanges(panel: HTMLElement, files: FileChange[], truncated: boolea
       list.replaceChildren(message)
     } else {
       list.replaceChildren(renderFiles(matches, truncated && !query, rev, mergeBase, (file) => {
-        const button = renderFile(file, (opener) => pick(file, opener))
+        const button = renderHistoricalFile(file, rev, (opener) => pick(file, opener), () => {
+          if (input.value) {
+            input.value = ''
+            filterFiles()
+          }
+          const current = buttons.get(file)
+          if (current) revealFileInTree(current)
+        })
         buttons.set(file, button)
         return button
       }))
@@ -1664,18 +1710,19 @@ function renderFolderContents(folder: Folder<FileChange>, makeFile: (file: FileC
 }
 
 /** Opens a file's diff in place of the list: `rev` is the commit, or `WORKTREE` for uncommitted changes. */
-function openDiff(file: FileChange, rev: string, opener: HTMLElement): void {
+function openDiff(file: FileChange, rev: string, opener: HTMLElement, layer?: 'staged' | 'unstaged'): void {
   if (!repo) return
-  diffView.open({ path: repo.path, rev, file: file.path, ...(file.from ? { from: file.from } : {}) }, opener)
+  diffView.open({ path: repo.path, rev, file: file.path, from: file.from, layer }, opener)
 }
 
 /** A file of a commit, or of the uncommitted changes (`rev` is `WORKTREE`): a click opens its diff. */
-function renderFile(file: FileChange, open: (opener: HTMLButtonElement) => void): HTMLButtonElement {
+function renderFile(file: FileChange, open: (opener: HTMLButtonElement, event: MouseEvent) => void): HTMLButtonElement {
   const item = el('button', `tree-row file s-${file.status}${file.untracked ? ' untracked' : ''}`)
   item.type = 'button'
-  const what = file.untracked ? 'Untracked' : STATUS_NAMES[file.status]
-  item.title = `${what}: ${file.from ? `${file.from} → ${file.path}` : file.path}\nClick to open the diff`
-  item.addEventListener('click', () => open(item))
+  const what = file.status === 'U' ? 'Merge conflict' : file.untracked ? 'Untracked' : STATUS_NAMES[file.status]
+  item.title = `${what}: ${file.from ? `${file.from} → ${file.path}` : file.path}\n${file.status === 'U' ? 'Click to review the conflict' : 'Click to open the diff'}`
+  item.addEventListener('click', (event) => open(item, event))
+  if (file.status === 'U') item.append(icon(ICONS.warning, 'file-conflict-icon'))
   item.append(treeIcon('file'), el('span', 'name', baseName(file.path)))
   if (file.from) item.append(el('span', 'from', `← ${file.from}`))
   if (file.added !== null) {
@@ -1686,6 +1733,31 @@ function renderFile(file: FileChange, open: (opener: HTMLButtonElement) => void)
     item.append(el('span', 'stat', 'binary'))
   }
   return item
+}
+
+function revealFileInTree(button: HTMLButtonElement): void {
+  for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+    if (parent.classList.contains('tree') && parent.hidden) {
+      const folder = parent.previousElementSibling
+      if (folder instanceof HTMLButtonElement && folder.getAttribute('aria-expanded') === 'false') folder.click()
+    }
+  }
+  button.scrollIntoView({ block: 'nearest' })
+  button.focus({ preventScroll: true })
+}
+
+function renderHistoricalFile(
+  file: FileChange, rev: string, open: (opener: HTMLButtonElement) => void, inTree?: () => void
+): HTMLButtonElement {
+  const button = renderFile(file, open)
+  if (repo && rev !== WORKTREE) {
+    const { path } = repo
+    bindFileMenu(button, {
+      path, rev, file, inTree: inTree ?? (() => revealFileInTree(button)),
+      showCommit: (hash) => { if (repo?.path === path) void showInGraph(hash) }
+    })
+  }
+  return button
 }
 
 function chevron(): SVGSVGElement {
@@ -1709,7 +1781,7 @@ function renderFiles(
   truncated: boolean,
   rev: string,
   mergeBase?: string,
-  makeFile = (file: FileChange) => renderFile(file, (opener) => openDiff(file, file.rev ?? rev, opener))
+  makeFile = (file: FileChange) => renderHistoricalFile(file, rev, (opener) => openDiff(file, file.rev ?? rev, opener))
 ): HTMLElement {
   const section = el('div', 'details-files')
   const added = files.reduce((sum, f) => sum + (f.added ?? 0), 0)
@@ -1740,6 +1812,7 @@ new ResizeObserver(() => {
 dockDetails.addEventListener('change', () => {
   placeDetails()
   syncChangesPreview?.()
+  if (selected === WORKTREE) worktreeView?.syncDiff()
   selectDefaultCommit()
   const row = selected ? rowOf(selected) : null
   row?.scrollIntoView({ block: 'nearest' })
@@ -1748,15 +1821,29 @@ dockDetails.addEventListener('change', () => {
 
 wideNav.addEventListener('change', () => void loadRefNav())
 refFilterEl.addEventListener('input', renderRefNav)
-localChangesEl.addEventListener('click', () => void showInGraph(WORKTREE))
+function openLocalChanges(): void {
+  ++jumpSeq
+  diffView.close()
+  searchInputEl.value = ''
+  setQuery('')
+  closeSearch()
+  select(WORKTREE)
+}
+localChangesEl.addEventListener('click', openLocalChanges)
 bindNavMenu(localChangesEl, worktreeMenu)
 allCommitsEl.addEventListener('click', () => {
   const head = headCommit()
   if (head) void showInGraph(head.hash)
+  else {
+    searchInputEl.value = ''
+    setQuery('')
+    closeSearch()
+    select(null)
+  }
 })
 
 function maybeLoadMore(): void {
-  if (search) return // the list is the search's, not a page of the graph
+  if (search || selected === WORKTREE) return
   if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - ROW_H * 10) void loadMore()
 }
 
@@ -1788,7 +1875,7 @@ rowsEl.addEventListener('contextmenu', (event) => {
   const hash = row?.dataset.hash
   const commit = commitOf(hash)
   const stash = stashOf(hash)
-  if (!row || !(commit || stash || hash === WORKTREE)) return
+  if (!row || !(commit || stash)) return
   event.preventDefault()
   const at = { x: event.clientX, y: event.clientY }
   const options = { returnFocus: listEl, onClose: () => row.classList.remove('menu-target') }
@@ -1796,13 +1883,17 @@ rowsEl.addEventListener('contextmenu', (event) => {
   const badge = target.closest('.ref')
   const info = badge ? badgeRefs.get(badge) : undefined
   if (stash) stashMenu(stash, at, options)
-  else if (!commit) worktreeMenu(at, options)
-  else if (info && info.ref.kind !== 'detached') refMenu(info.ref, info.remotes, commit.hash, at, options)
-  else commitMenu(commit, at, options)
+  else if (commit && info && info.ref.kind !== 'detached') refMenu(info.ref, info.remotes, commit.hash, at, options)
+  else if (commit) commitMenu(commit, at, options)
 })
 
 /** The selected commit's menu, opened from the keyboard or the details' ⋯ button. */
 function openSelectedMenu(anchor?: Element): void {
+  if (selected === WORKTREE) {
+    const box = (anchor ?? localChangesEl).getBoundingClientRect()
+    worktreeMenu({ x: box.left, y: box.bottom }, { returnFocus: anchor instanceof HTMLElement ? anchor : localChangesEl })
+    return
+  }
   const commit = commitOf(selected)
   const stash = stashOf(selected)
   const row = selected ? rowOf(selected) : null
@@ -1811,7 +1902,6 @@ function openSelectedMenu(anchor?: Element): void {
   const at = { x: anchor ? box.right - 4 : box.left + Number.parseFloat(row.style.paddingLeft), y: box.bottom }
   if (stash) stashMenu(stash, at, { returnFocus: listEl })
   else if (commit) commitMenu(commit, at, { returnFocus: listEl })
-  else if (selected === WORKTREE) worktreeMenu(at, { returnFocus: listEl })
 }
 
 listEl.addEventListener('keydown', (event) => {
@@ -1888,6 +1978,8 @@ searchBoxEl.addEventListener('keydown', async (event) => {
   }
 })
 document.addEventListener('keydown', (event) => {
+  if (document.querySelector('dialog[open]')) return
+  if (selected === WORKTREE) worktreeView?.keydown(event)
   if (event.defaultPrevented) return
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement
   if (((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') || (event.key === '/' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey)) {
@@ -1895,6 +1987,8 @@ document.addEventListener('keydown', (event) => {
     openSearch()
   }
 })
+document.addEventListener('keyup', (event) => worktreeView?.setOption(event.altKey && selected === WORKTREE))
+window.addEventListener('blur', () => worktreeView?.setOption(false))
 
 optionsEl.addEventListener('click', () => {
   const box = optionsEl.getBoundingClientRect()
@@ -1916,7 +2010,7 @@ optionsEl.addEventListener('click', () => {
 
 document.addEventListener('keydown', (event) => {
   // A menu or dialog that handled Escape already marked it.
-  if (event.key === 'Escape' && selected && !event.defaultPrevented) {
+  if (event.key === 'Escape' && selected && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
     select(null)
     listEl.focus()
   }
@@ -1935,7 +2029,7 @@ orca.plugin.on('repo.changed', () => {
     changesDiff?.refreshWorktree(repo.path)
   }
 })
-// A file was saved or deleted: only the uncommitted-changes row (and its open details and diff) moves.
+// A file was saved or deleted: refresh the Local Changes count and any open diff.
 orca.plugin.on('worktree.changed', (payload: { path: string }) => {
   if (payload.path !== repo?.path) return
   void loadStatus()

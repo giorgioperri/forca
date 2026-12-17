@@ -12,7 +12,7 @@
   "icon": "assets/icon.png",
   "repository": "https://github.com/giorgioperri/forca",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -22,7 +22,9 @@
       {
         "id": "graph",
         "title": "Forca",
-        "icon": "branch",
+        "icon": {
+          "path": "M5 3v6a5 5 0 0 0 5 5h4a5 5 0 0 0 5-5V3 M9.5 3v6 M14.5 3v6 M12 14v7"
+        },
         "entry": "src/graph/index.html",
         "ui": "html"
       }

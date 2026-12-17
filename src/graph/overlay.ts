@@ -205,17 +205,20 @@ export interface DialogSpec {
 }
 
 /** Resolves with the field values on confirm, or null when cancelled. */
+let nextDialogId = 0
+
 export function openDialog(spec: DialogSpec): Promise<Values | null> {
   closeOpenMenu?.()
   hideTip()
   const returnFocus = document.activeElement as HTMLElement | null
   return new Promise((resolve) => {
+    const id = ++nextDialogId
     const backdrop = el('div', 'dialog-backdrop')
     const dialog = el('div', spec.danger ? 'dialog danger' : 'dialog')
     dialog.setAttribute('role', 'dialog')
     dialog.setAttribute('aria-modal', 'true')
     const title = el('div', 'dialog-title', spec.title)
-    title.id = 'dialog-title'
+    title.id = `dialog-title-${id}`
     dialog.setAttribute('aria-labelledby', title.id)
     dialog.append(title)
     if (spec.text) dialog.append(el('p', 'dialog-text', spec.text))
@@ -240,8 +243,8 @@ export function openDialog(spec: DialogSpec): Promise<Values | null> {
     cancel.type = 'button'
     const confirm = el('button', spec.danger ? 'button primary danger' : 'button primary', spec.confirm)
     confirm.type = 'submit'
-    confirm.setAttribute('form', 'dialog-form')
-    form.id = 'dialog-form'
+    form.id = `dialog-form-${id}`
+    confirm.setAttribute('form', form.id)
     buttons.append(cancel, confirm)
     dialog.append(buttons)
     backdrop.append(dialog)
@@ -259,6 +262,9 @@ export function openDialog(spec: DialogSpec): Promise<Values | null> {
     ;(form.querySelector<HTMLElement>('input, textarea, select') ?? confirm).focus()
 
     const finish = (result: Values | null) => {
+      if (backdrop.inert) return
+      backdrop.inert = true
+      dialog.removeAttribute('aria-modal')
       document.removeEventListener('keydown', onKey, true)
       const done = () => backdrop.remove()
       if (moving()) backdrop.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120 }).onfinish = done

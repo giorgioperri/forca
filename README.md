@@ -17,8 +17,8 @@
 ## Features
 
 - Commit graph drawn in SVG: one lane per branch, merges and forks as curves, HEAD as a hollow node.
-- Ref badges: local branches together with their remote copy (`main · origin`), remote-only
-  branches in italics, tags with a dashed border.
+- Ref badges: a separate GitHub icon for a local branch's matching remote, full ref names for
+  remote-only branches, and a dashed border for tags.
 - Follows the focused Orca workspace and refreshes by itself when HEAD, branches, tags or the
   index change, from Orca, a terminal or an agent.
 - Loads 200 commits at a time as you scroll.
@@ -51,7 +51,7 @@ orca plugin install giorgioperri/forca
 
 Orca prompts for approval. Forca has its own plugin ID (`giorgioperri.forca`) and installs separately from Finline.
 
-Requires Orca 1.4.248 or later and `git` on your `PATH`.
+Requires Orca 1.4.274 or later and `git` on your `PATH`.
 
 ## Access it asks for
 
@@ -61,7 +61,7 @@ Forca is a **full-access** plugin (`trusted-worker`): Orca asks you to approve i
   watches that repository's `.git` folder for changes. It reads on its own; it changes the
   repository only when you pick an action, with fixed git arguments it validates first. On
   Windows, for a repository inside WSL, it runs that git through `wsl.exe`. It runs no other
-  program and reads none of Orca's own files.
+  program for Git operations and reads none of Orca's own files.
 - **`workspace:read`**: reads the focused workspace's name and branch, and the list of workspaces,
   to find which repository to show.
 - **`agent:read`**: sees whether an agent is working in the workspace, to warn you before an
@@ -69,8 +69,11 @@ Forca is a **full-access** plugin (`trusted-worker`): Orca asks you to approve i
 - **`terminal:send`**: when a fetch, pull or push needs credentials git cannot ask for in the
   background, "Run in terminal" opens a new Orca terminal with that git command.
 
-Forca itself makes no network requests and collects no data. Fetch, pull and push reach your
-remotes through git, with your git credentials.
+Forca loads profile pictures from GitHub for authors identified by a GitHub `noreply` address
+or a commit on a GitHub remote. If GitHub CLI (`gh`) is installed and signed in, it can also
+look up authors on private remotes your account can access and match your public profile email
+to local commits. Authors without a GitHub match get identicons. Forca sends no email addresses
+for avatar lookups, reads no access tokens, and collects no analytics.
 
 ## Known limitations
 

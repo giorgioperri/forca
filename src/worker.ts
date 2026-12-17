@@ -12,24 +12,36 @@ import {
   gitDirs,
   gitVersion,
   readCommitDetails,
+  readCommitAuthorEmail,
   readCommits,
   readFileDiff,
-  readGitHubRemotes,
+  readFileHistory,
+  readFileBlame,
+  readFileVersion,
+  readLfsPointer,
+  fileObject,
+  readGitHubRepositories,
+  publishedAuthorCommit,
   readRefList,
   readRefTargets,
   readStashes,
   readStatus,
   readUntrackedOfStash,
   readWorktreeChanges,
+  readWorktreeLayers,
   remoteNames,
   runGit,
   searchCommits,
   stashAt
 } from './git'
 import { searchTerms } from './search.ts'
-import { isRev, isSafeRelPath } from './target.ts'
+import { inspectConflict, writeConflictResolution } from './merge-conflicts.ts'
+import { hasConflictMarkers } from './conflict-text.ts'
+import { openDesktopFile, openExternalDiff, openGhostty } from './desktop.ts'
+import { fetchGitHubAvatar, fetchOwnAuthorAvatar, fetchPublishedAuthorAvatar, isPublicGitHubRepository } from './github-avatars.ts'
+import { changedPaths, isRev, isSafeRelPath, WORKTREE_REV } from './target.ts'
 import { wslFingerprint, wslLookupError, wslTarget, type WslTarget } from './wsl.ts'
-import type { ActionResult, Candidate, DetailsLoad, DiffLoad, DiffTarget, GraphLoad, RefsLoad, RefTargetsLoad, SearchLoad, StatusLoad, WorktreeLoad } from './types'
+import type { ActionResult, Candidate, ConflictLoad, DesktopAction, DesktopResult, DetailsLoad, DiffLoad, DiffTarget, FileBlameLoad, FileContentLoad, FileHistoryLoad, FileLfsLoad, GitAction, GraphLoad, RefsLoad, RefTargetsLoad, SearchLoad, StatusLoad, WorktreeLoad } from './types'
 
 const DEFAULT_LIMIT = 200
 // About 250 bytes of JSON per commit keeps a full page well under the 1 MiB answer cap.
@@ -46,6 +58,8 @@ const MAX_TAGS = 500
 const MAX_STASHES = 100
 const MAX_FOUND = 500
 const HASH = /^[0-9a-f]{4,64}$/i
+const safeDesktopPath = (file: unknown): file is string => typeof file === 'string' && isSafeRelPath(file) &&
+  !file.includes('\\') && file.split('/').every((part) => part !== '' && part !== '.' && part.toLowerCase() !== '.git')
 // Paths under the git dir whose change means the graph may have changed.
 // Stopped merges, rebases and cherry-picks leave marker files there too.
 const RELEVANT =
@@ -174,6 +188,30 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Repos graph.load has resolved: commit.details runs git only in one of these.
   const served = new Set<string>()
+  async function workspaceFor(path: string): Promise<string | undefined> {
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const local = workspaces.find((workspace: { path: string; hostId: string | null }) => isLocal(workspace.hostId) && samePath(workspace.path, path))
+    return local?.id ?? workspaceIdByPath.get(path)
+  }
+  const githubRepos = new Map<string, Awaited<ReturnType<typeof readGitHubRepositories>>>()
+
+  orca.panels.handle('author.avatar', async (request: { account: string } | { path: string; hash: string }, { signal }) => {
+    if ('account' in request) return { image: await fetchGitHubAvatar(request.account, signal) }
+    const { path, hash } = request
+    if (!served.has(path) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash)) return { image: null }
+    const email = await readCommitAuthorEmail(path, hash, signal).catch(() => '')
+    if (!email) return { image: null }
+    const remotes = githubRepos.get(path) ?? []
+    for (const { name, repository } of remotes) {
+      if (signal.aborted) return { image: null }
+      const published = await publishedAuthorCommit(path, email, name, signal).catch(() => null)
+      if (!published) continue
+      const isPublic = await isPublicGitHubRepository(repository)
+      const image = await fetchPublishedAuthorAvatar(repository, published, isPublic, signal)
+      if (image) return { image }
+    }
+    return { image: await fetchOwnAuthorAvatar(email, signal) }
+  })
 
   async function watchRepo(path: string): Promise<boolean> {
     // A failed local watch leaves watcher null, so the next load retries it.
@@ -263,16 +301,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     const from = Math.max(0, skip ?? 0)
     try {
       const remotes = await remoteNames(resolved.path)
-      const [version, branch, stashes, githubRemotes, page] = await Promise.all([
+      const [version, branch, stashes, github, page] = await Promise.all([
         gitVersion(resolved.path),
         currentBranch(resolved.path),
         readStashes(resolved.path, MAX_STASHES, signal),
-        from === 0 ? readGitHubRemotes(resolved.path, remotes, signal) : undefined,
+        from === 0 ? readGitHubRepositories(resolved.path, remotes, signal) : undefined,
         // One extra tells us whether another page exists.
         readCommits(resolved.path, { skip: from, limit: max + 1, remotes, showRemotes: showRemotes !== false }, signal)
       ])
       const watching = await watchRepo(resolved.path)
       served.add(resolved.path)
+      if (github) githubRepos.set(resolved.path, github)
+      const githubRemotes = github?.map(({ name }) => name)
       return {
         ok: true,
         repo: { path: resolved.path, name: basename(resolved.path), branch, gitVersion: version, ...(githubRemotes ? { githubRemotes } : {}) },
@@ -343,13 +383,65 @@ export default function activate(orca: OrcaWorkerApi): void {
   // panel would only race each other.
   const running = new Set<string>()
 
-  orca.panels.handle('git.run', async ({ path, action }, { signal }): Promise<ActionResult> => {
+  orca.panels.handle('git.run', async ({ path, action }: { path: string; action: GitAction }, { signal }): Promise<ActionResult> => {
     if (!served.has(path)) return { ok: false, reason: 'invalid', message: 'Unknown repository; reload the graph.' }
     if (running.has(path)) return { ok: false, reason: 'invalid', message: 'Another git action is still running.' }
+    if (action.kind === 'mergeExternal') return { ok: false, reason: 'invalid', message: 'Open the merge tool in a terminal.' }
     running.add(path)
     try {
-      const built = buildArgs(action, { remotes: await remoteNames(path) })
+      const remotes = await remoteNames(path)
+      let built = buildArgs(action, { remotes })
+      let wroteConflictText = false
       if (!built.ok) return { ok: false, reason: 'invalid', message: built.message }
+      if (action.kind === 'restoreFile') {
+        if (!safeDesktopPath(action.file)) return { ok: false, reason: 'invalid', message: 'Invalid file path.' }
+        const { hash } = await fileObject(path, action.rev, action.file, signal, false)
+        built = buildArgs({ ...action, rev: hash }, { remotes })
+        if (!built.ok) return { ok: false, reason: 'invalid', message: built.message }
+      }
+      if (action.kind === 'resolveConflict') {
+        const snapshot = await inspectConflict(path, action.file, signal)
+        if (snapshot.conflict.token !== action.token || !snapshot.conflict.embedded) {
+          return { ok: false, reason: 'invalid', message: 'The conflict changed or requires an external merge tool. Review it again.' }
+        }
+        if (action.choice === 'text') {
+          if (snapshot.conflict.text === null || hasConflictMarkers(action.text!, snapshot.conflict.markerSize)) {
+            return { ok: false, reason: 'invalid', message: 'Resolve all conflict markers before staging the file.' }
+          }
+          await writeConflictResolution(snapshot.path, snapshot.mode, action.text!)
+          wroteConflictText = true
+        } else if (!snapshot.conflict[action.choice]) {
+          built = buildArgs(action, { remotes, conflictSideMissing: true })
+          if (!built.ok) return { ok: false, reason: 'invalid', message: built.message }
+        }
+      }
+      if (action.kind === 'commitChanges' || action.kind === 'discardFiles') {
+        const status = await readStatus(path, signal)
+        if (status.head !== action.head || (action.kind === 'commitChanges' && status.branch !== action.branch)) {
+          return { ok: false, reason: 'invalid', message: 'The checkout changed. Review the changes and try again.' }
+        }
+        if (status.operation || status.conflicts) {
+          return { ok: false, reason: 'invalid', message: 'Resolve conflicts or finish the current Git operation first.' }
+        }
+      }
+      if (action.kind === 'discardFiles' || ((action.kind === 'stageFiles' || action.kind === 'unstageFiles') && action.paths)) {
+        const layers = await readWorktreeLayers(path, signal)
+        const staged = new Set(changedPaths(layers.staged))
+        const unstaged = new Set(changedPaths(layers.unstaged))
+        const untracked = new Set(layers.untracked)
+        const stale = 'The selected files changed. Review the updated file lists and try again.'
+        if (action.kind === 'discardFiles') {
+          if (!action.paths.every((file) => (action.staged ? staged : unstaged).has(file)) ||
+            !action.untracked.every((file) => untracked.has(file))) {
+            return { ok: false, reason: 'invalid', message: stale }
+          }
+          if (action.staged && action.paths.some((file) => unstaged.has(file) || untracked.has(file))) {
+            return { ok: false, reason: 'invalid', message: 'A selected file also has unstaged edits. Unstage it or discard its unstaged edits first.' }
+          }
+        } else if (!action.paths!.every((file) => action.kind === 'unstageFiles' ? staged.has(file) : unstaged.has(file) || untracked.has(file))) {
+          return { ok: false, reason: 'invalid', message: stale }
+        }
+      }
       if (action.kind === 'fastForwardBranch') {
         const ref = `refs/heads/${action.branch}`
         const tracked = await git(path, ['for-each-ref', '--format=%(refname)%00%(upstream)', '--', ref], signal)
@@ -369,8 +461,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         return { ok: false, reason: 'invalid', message: 'The stashes changed since the list was read. Try again.' }
       }
       const remote = isRemoteAction(action)
-      orca.log(`git ${built.args.join(' ')}`)
-      const result = await runGit(path, built.args, { timeoutMs: remote ? REMOTE_TIMEOUT_MS : LOCAL_TIMEOUT_MS, signal })
+      orca.log(action.kind === 'commitChanges' ? 'git commit' : `git ${built.args.join(' ')}`)
+      const options = { timeoutMs: remote ? REMOTE_TIMEOUT_MS : LOCAL_TIMEOUT_MS, signal }
+      let result = await runGit(path, built.args, options)
+      if (wroteConflictText && result.code !== 0) result.stderr = `The merged text was saved, but Git could not stage it.\n${result.stderr}`
+      if (result.code === 0 && built.after) {
+        result = await runGit(path, built.after, options)
+        if (result.code !== 0) result.stderr = `${action.kind === 'resolveConflict'
+          ? 'The working file was updated but could not be staged.'
+          : 'Tracked edits were discarded; untracked cleanup failed.'}\n${result.stderr}`
+      }
       const output = [result.stdout, result.stderr].map((s) => s.trim()).filter(Boolean).join('\n')
       if (result.code === 0) return { ok: true, output }
       if (result.timedOut) {
@@ -388,12 +488,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('git.terminal', async ({ path, action }) => {
     if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
-    if (!isRemoteAction(action)) return { ok: false, message: 'Only fetch, pull and push run in a terminal.' }
+    if (!isRemoteAction(action) && action.kind !== 'mergeExternal') return { ok: false, message: 'This action cannot run in a terminal.' }
     const built = buildArgs(action, { remotes: await remoteNames(path) })
     if (!built.ok) return { ok: false, message: built.message }
-    const { workspaces } = await orca.host.call('workspace.list', {})
     // resolveRepo remembers the id of workspaces workspace.list leaves out (WSL runtime, remote).
-    const workspaceId = workspaces.find((w) => samePath(w.path, path))?.id ?? workspaceIdByPath.get(path)
+    const workspaceId = await workspaceFor(path)
     if (!workspaceId) return { ok: false, message: 'No Orca workspace has this repository open.' }
     // Every argument passed buildArgs' checks (names from a safe character set), so plain
     // quoting is enough for any shell the terminal runs.
@@ -401,6 +500,99 @@ export default function activate(orca: OrcaWorkerApi): void {
     const command = ['git', ...built.args].map(quote).join(' ')
     await orca.host.call('terminal.create', { workspaceId, title: `Forca: git ${built.args[0]}`, command })
     return { ok: true }
+  })
+
+  orca.panels.handle('repo.desktop', async ({ path, action }: { path: string; action: DesktopAction }, { signal }): Promise<DesktopResult> => {
+    if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
+    try {
+      switch (action.kind) {
+        case 'terminal': {
+          const workspaceId = await workspaceFor(path)
+          if (workspaceId) {
+            await orca.host.call('terminal.create', { workspaceId, title: `Forca: ${basename(path)}` })
+            return { ok: true, location: 'orca' }
+          }
+          await openGhostty(path, signal)
+          return { ok: true, location: 'external' }
+        }
+        case 'folder':
+          await openDesktopFile(path, 'folder', undefined, signal)
+          return { ok: true }
+        case 'open':
+        case 'openWith':
+        case 'reveal':
+          if (!safeDesktopPath(action.file)) return { ok: false, message: 'Invalid file path.' }
+          await openDesktopFile(path, action.kind, action.file, signal)
+          return { ok: true }
+        case 'externalDiff': {
+          const { file, from, rev, layer } = action.target
+          if (!safeDesktopPath(file) || (from !== undefined && !safeDesktopPath(from)) ||
+            typeof rev !== 'string' || !isRev(rev) ||
+            (layer !== undefined && (rev !== WORKTREE_REV || (layer !== 'staged' && layer !== 'unstaged')))) {
+            return { ok: false, message: 'Invalid diff target.' }
+          }
+          await openExternalDiff(path, action.target, signal)
+          return { ok: true }
+        }
+        default: return { ok: false, message: 'Unknown desktop action.' }
+      }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  function historicalTarget(path: string, rev: string, file: string): boolean {
+    return served.has(path) && typeof rev === 'string' && HASH.test(rev) && safeDesktopPath(file)
+  }
+
+  orca.panels.handle('file.history', async ({ path, rev, file, limit }, { signal }): Promise<FileHistoryLoad> => {
+    if (!historicalTarget(path, rev, file)) return { ok: false, message: 'Invalid file history target.' }
+    try {
+      const page = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.min(1000, Math.floor(limit))) : 100
+      return { ok: true, ...await readFileHistory(path, rev, file, page, signal) }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  orca.panels.handle('file.blame', async ({ path, rev, file }, { signal }): Promise<FileBlameLoad> => {
+    if (!historicalTarget(path, rev, file)) return { ok: false, message: 'Invalid blame target.' }
+    try {
+      return { ok: true, ...await readFileBlame(path, rev, file, signal) }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  orca.panels.handle('file.content', async ({ path, rev, file }, { signal }): Promise<FileContentLoad> => {
+    if (!historicalTarget(path, rev, file)) return { ok: false, message: 'Invalid file revision.' }
+    try {
+      const bytes = await readFileVersion(path, rev, file, 680 * 1024, signal)
+      return { ok: true, base64: bytes.toString('base64'), name: file.split('/').at(-1)! }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  orca.panels.handle('file.lfs', async ({ path, rev, file }, { signal }): Promise<FileLfsLoad> => {
+    if (!historicalTarget(path, rev, file)) return { ok: false, message: 'Invalid file revision.' }
+    try {
+      return { ok: true, pointer: await readLfsPointer(path, rev, file, signal) }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  })
+
+  orca.panels.handle('file.conflict', async ({ path, file }, { signal }): Promise<ConflictLoad> => {
+    if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
+    if (typeof file !== 'string' || !isSafeRelPath(file) || file.includes('\\') || file.split('/').some((part) => !part || part === '.')) {
+      return { ok: false, message: 'Invalid conflicted file path.' }
+    }
+    try {
+      return { ok: true, conflict: (await inspectConflict(path, file, signal)).conflict }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
   })
 
   orca.panels.handle('worktree.changes', async ({ path }, { signal }): Promise<WorktreeLoad> => {
@@ -412,14 +604,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('file.diff', async ({ path, rev, file, from }, { signal }): Promise<DiffLoad> => {
+  orca.panels.handle('file.diff', async ({ path, rev, file, from, layer }, { signal }): Promise<DiffLoad> => {
     if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
     // The fields end up in git arguments and file paths: a hash or the worktree, and paths that
     // stay inside the repository. readFileDiff then turns a hash into a commit's (resolveCommit).
     if (typeof rev !== 'string' || !isRev(rev)) return { ok: false, message: `Not a commit hash: ${rev}` }
     if (typeof file !== 'string' || !isSafeRelPath(file)) return { ok: false, message: `Not a file of the repository: ${file}` }
     if (from !== undefined && (typeof from !== 'string' || !isSafeRelPath(from))) return { ok: false, message: `Not a file of the repository: ${from}` }
-    const target: DiffTarget = from === undefined ? { rev, file } : { rev, file, from }
+    if (layer !== undefined && (rev !== WORKTREE_REV || (layer !== 'staged' && layer !== 'unstaged'))) return { ok: false, message: 'Invalid diff layer.' }
+    const target: DiffTarget = { rev, file, from, layer }
     try {
       return { ok: true, diff: await readFileDiff(path, target, signal) }
     } catch (error) {
