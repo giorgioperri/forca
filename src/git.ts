@@ -17,6 +17,7 @@ import type {
   FileDiff,
   FileRevision,
   FileStatus,
+  GitAction,
   Operation,
   Ref,
   RefList,
@@ -334,6 +335,33 @@ export async function readRefTargets(cwd: string, signal?: AbortSignal): Promise
     refs.push(entry)
   }
   return { refs, truncated }
+}
+
+/** The upstream's remote and server-side branch name for a standard remote-tracking ref. */
+export async function readBranchUpstream(cwd: string, name: string, signal?: AbortSignal): Promise<{ remote: string; branch: string } | null> {
+  const local = `refs/heads/${name}`
+  const format = '%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)'
+  const output = await git(cwd, ['for-each-ref', `--format=${format}`, '--', local], signal)
+  const [, tracking, remote, ref] = output.split('\n').map((line) => line.split('\0')).find(([name]) => name === local) ?? []
+  if (!remote || !ref?.startsWith('refs/heads/')) return null
+  const branch = ref.slice('refs/heads/'.length)
+  return tracking === `refs/remotes/${remote}/${branch}` ? { remote, branch } : null
+}
+
+/** Checks that the renamed local branch still tracks the remote branch selected in the dialog. */
+export async function readRemoteRenameTip(cwd: string, { remote, from, to }: Extract<GitAction, { kind: 'renameRemoteBranch' }>, signal?: AbortSignal): Promise<string> {
+  const tracking = `refs/remotes/${remote}/${from}`
+  const [upstream, refs, pushUrls] = await Promise.all([
+    readBranchUpstream(cwd, to, signal),
+    git(cwd, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', '--', tracking], signal),
+    git(cwd, ['remote', 'get-url', '--push', '--all', remote], signal)
+  ])
+  const source = refs.split('\n').map((line) => line.split('\0')).find(([name]) => name === tracking)
+  if (upstream?.remote !== remote || upstream.branch !== from || !source || source[2]) {
+    throw new Error('The upstream changed or is missing locally. Fetch and check the branch’s upstream before retrying.')
+  }
+  if (pushUrls.trimEnd().includes('\n')) throw new Error('Renaming requires a remote with a single push URL.')
+  return source[1]
 }
 
 /** Splits a `%D` decoration list into typed refs. */

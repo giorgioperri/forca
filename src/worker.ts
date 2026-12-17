@@ -5,12 +5,13 @@ import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { AUTH_FAILURE, buildArgs, CONFLICT, isRemoteAction, stashTarget } from './actions'
+import { AUTH_FAILURE, buildArgs, CONFLICT, isRefName, isRemoteAction, stashTarget } from './actions'
 import {
   currentBranch,
   git,
   gitDirs,
   gitVersion,
+  readBranchUpstream,
   readCommitDetails,
   readCommitAuthorEmail,
   readCommits,
@@ -24,6 +25,7 @@ import {
   publishedAuthorCommit,
   readRefList,
   readRefTargets,
+  readRemoteRenameTip,
   readStashes,
   readStatus,
   readUntrackedOfStash,
@@ -42,6 +44,17 @@ import { fetchGitHubAvatar, fetchOwnAuthorAvatar, fetchPublishedAuthorAvatar, is
 import { changedPaths, isRev, isSafeRelPath, WORKTREE_REV } from './target.ts'
 import { wslFingerprint, wslLookupError, wslTarget, type WslTarget } from './wsl.ts'
 import type { ActionResult, Candidate, ConflictLoad, DesktopAction, DesktopResult, DetailsLoad, DiffLoad, DiffTarget, FileBlameLoad, FileContentLoad, FileHistoryLoad, FileLfsLoad, GitAction, GraphLoad, RefsLoad, RefTargetsLoad, SearchLoad, StatusLoad, WorktreeLoad } from './types'
+
+async function buildAction(path: string, action: GitAction, remotes: string[], signal?: AbortSignal) {
+  const built = buildArgs(action, { remotes })
+  if (!built.ok || action.kind !== 'renameRemoteBranch') return built
+  try {
+    const remoteRenameTip = await readRemoteRenameTip(path, action, signal)
+    return buildArgs(action, { remotes, remoteRenameTip })
+  } catch (error) {
+    return { ok: false as const, message: (error as Error).message }
+  }
+}
 
 const DEFAULT_LIMIT = 200
 // About 250 bytes of JSON per commit keeps a full page well under the 1 MiB answer cap.
@@ -379,6 +392,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
+  orca.panels.handle('branch.upstream', ({ path, branch }, { signal }) =>
+    served.has(path) && typeof branch === 'string' && isRefName(branch) ? readBranchUpstream(path, branch, signal) : null)
+
   // One action at a time per repository: git takes its own locks, but two at once from the
   // panel would only race each other.
   const running = new Set<string>()
@@ -390,7 +406,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     running.add(path)
     try {
       const remotes = await remoteNames(path)
-      let built = buildArgs(action, { remotes })
+      let built = await buildAction(path, action, remotes, signal)
       let wroteConflictText = false
       if (!built.ok) return { ok: false, reason: 'invalid', message: built.message }
       if (action.kind === 'restoreFile') {
@@ -466,10 +482,15 @@ export default function activate(orca: OrcaWorkerApi): void {
       let result = await runGit(path, built.args, options)
       if (wroteConflictText && result.code !== 0) result.stderr = `The merged text was saved, but Git could not stage it.\n${result.stderr}`
       if (result.code === 0 && built.after) {
-        result = await runGit(path, built.after, options)
-        if (result.code !== 0) result.stderr = `${action.kind === 'resolveConflict'
-          ? 'The working file was updated but could not be staged.'
-          : 'Tracked edits were discarded; untracked cleanup failed.'}\n${result.stderr}`
+        result = await runGit(path, built.after, { timeoutMs: LOCAL_TIMEOUT_MS, signal })
+        if (result.code !== 0) {
+          const partial = action.kind === 'renameRemoteBranch'
+            ? 'The remote branch was renamed, but Git could not update the local upstream.'
+            : action.kind === 'resolveConflict'
+              ? 'The working file was updated but could not be staged.'
+              : 'Tracked edits were discarded; untracked cleanup failed.'
+          result.stderr = `${partial}\n${result.stderr}`
+        }
       }
       const output = [result.stdout, result.stderr].map((s) => s.trim()).filter(Boolean).join('\n')
       if (result.code === 0) return { ok: true, output }
@@ -489,7 +510,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('git.terminal', async ({ path, action }) => {
     if (!served.has(path)) return { ok: false, message: 'Unknown repository; reload the graph.' }
     if (!isRemoteAction(action) && action.kind !== 'mergeExternal') return { ok: false, message: 'This action cannot run in a terminal.' }
-    const built = buildArgs(action, { remotes: await remoteNames(path) })
+    const built = await buildAction(path, action, await remoteNames(path))
     if (!built.ok) return { ok: false, message: built.message }
     // resolveRepo remembers the id of workspaces workspace.list leaves out (WSL runtime, remote).
     const workspaceId = await workspaceFor(path)
@@ -497,7 +518,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Every argument passed buildArgs' checks (names from a safe character set), so plain
     // quoting is enough for any shell the terminal runs.
     const quote = (arg: string) => (/^[\w.\/@:+=-]+$/.test(arg) ? arg : `"${arg}"`)
-    const command = ['git', ...built.args].map(quote).join(' ')
+    const format = (args: string[]) => ['git', ...args].map(quote).join(' ')
+    const command = built.after ? `${format(built.args)} && ${format(built.after)}` : format(built.args)
     await orca.host.call('terminal.create', { workspaceId, title: `Forca: git ${built.args[0]}`, command })
     return { ok: true }
   })

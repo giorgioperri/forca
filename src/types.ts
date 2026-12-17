@@ -211,6 +211,7 @@ export type GitAction =
   /** The current branch to its upstream. */
   | { kind: 'push'; force: boolean }
   | { kind: 'pushBranch'; branch: string; remote: string; setUpstream: boolean; force: boolean }
+  | { kind: 'renameRemoteBranch'; remote: string; from: string; to: string }
   | { kind: 'pushTag'; name: string; remote: string }
   | { kind: 'deleteRemoteBranch'; remote: string; branch: string }
   | { kind: 'deleteRemoteTag'; remote: string; name: string }

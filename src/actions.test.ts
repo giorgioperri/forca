@@ -59,6 +59,23 @@ test('remote actions name a known remote and push exact refs', () => {
   refused({ kind: 'pull', mode: 'yolo' as 'rebase' })
 })
 
+test('remote rename atomically moves the leased tip and updates tracking', () => {
+  const action = { kind: 'renameRemoteBranch', remote: 'origin', from: 'feature/old', to: 'feature/new' } as const
+  const tip = 'a'.repeat(40)
+  assert.deepEqual(buildArgs(action, { ...ctx, remoteRenameTip: tip }), {
+    ok: true,
+    args: [
+      'push', '--atomic', '--no-follow-tags', '--recurse-submodules=no',
+      `--force-with-lease=refs/heads/feature/old:${tip}`, '--force-with-lease=refs/heads/feature/new:',
+      'origin', `${tip}:refs/heads/feature/new`, ':refs/heads/feature/old'
+    ],
+    after: ['branch', '--set-upstream-to=refs/remotes/origin/feature/new', 'feature/new']
+  })
+  refused({ ...action, remote: 'unknown' })
+  refused({ ...action, from: '-f' })
+  refused({ ...action, to: 'feature/old' })
+})
+
 test('integration and reset actions', () => {
   assert.deepEqual(args({ kind: 'merge', ref: 'origin/main', noFastForward: true, squash: false }), ['merge', '--no-ff', 'origin/main'])
   assert.deepEqual(args({ kind: 'merge', ref: 'feat', noFastForward: true, squash: true }), ['merge', '--squash', 'feat'])

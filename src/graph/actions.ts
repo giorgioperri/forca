@@ -68,12 +68,12 @@ async function perform(action: GitAction, labels: Labels): Promise<boolean> {
   } finally {
     setBusy(false)
   }
-  report(note, action, labels, result)
+  report(note, action, labels, result, path)
   await Promise.all([host.refresh(), host.loadStatus()])
   return result.ok
 }
 
-function report(note: ReturnType<typeof toast>, action: GitAction, labels: Labels, result: ActionResult): void {
+function report(note: ReturnType<typeof toast>, action: GitAction, labels: Labels, result: ActionResult, path: string): void {
   if (result.ok) {
     note.update({ tone: 'success', title: labels.done, detail: lastLines(result.output, 3) })
     return
@@ -84,7 +84,7 @@ function report(note: ReturnType<typeof toast>, action: GitAction, labels: Label
         tone: 'error',
         title: 'The remote wants credentials',
         detail: lastLines(result.message, 4),
-        actions: [{ label: 'Run in terminal', run: () => void inTerminal(action) }]
+        actions: [{ label: 'Run in terminal', run: () => void inTerminal(action, path) }]
       })
       return
     case 'conflict':
@@ -112,7 +112,8 @@ function report(note: ReturnType<typeof toast>, action: GitAction, labels: Label
             : undefined
       note.update({
         tone: 'error',
-        title: notFastForward ? 'Cannot fast-forward' : rejected ? 'The remote has commits you do not have' : `${labels.busy.replace(/…$/, '')} failed`,
+        title: action.kind === 'renameRemoteBranch' ? 'Could not complete the upstream rename'
+          : notFastForward ? 'Cannot fast-forward' : rejected ? 'The remote has commits you do not have' : `${labels.busy.replace(/…$/, '')} failed`,
         detail: lastLines(result.message, 6),
         actions
       })
@@ -128,8 +129,7 @@ const lastLines = (text: string, count: number) =>
     .slice(-count)
     .join('\n') || undefined
 
-async function inTerminal(action: GitAction): Promise<void> {
-  const path = host.repoPath()
+async function inTerminal(action: GitAction, path = host.repoPath()): Promise<void> {
   if (!path) return
   try {
     const result = await orca.plugin.request('git.terminal', { path, action })
@@ -778,14 +778,7 @@ function localBranchEntries(name: string, twins: string[], status: RepoStatus, u
   entries.push(
     {
       label: 'Rename…',
-      run: () =>
-        void guarded({
-          title: `Rename ${name}`,
-          confirm: 'Rename',
-          fields: [{ kind: 'text', id: 'to', label: 'New name', value: name, validate: refNameCheck('branch') }],
-          build: (v) => ({ kind: 'renameBranch', from: name, to: String(v.to).trim() }),
-          labels: (v) => ({ busy: 'Renaming…', done: `Renamed ${name} to ${String(v.to).trim()}` })
-        })
+      run: () => void renameBranchFlow(name, status.remotes)
     },
     {
       label: 'Delete…',
@@ -795,6 +788,50 @@ function localBranchEntries(name: string, twins: string[], status: RepoStatus, u
     }
   )
   return entries
+}
+
+async function renameBranchFlow(name: string, remotes: string[]): Promise<void> {
+  const path = host.repoPath()
+  if (!path) return
+  const upstream = await orca.plugin.request('branch.upstream', { path, branch: name }).catch(() => null)
+  if (host.repoPath() !== path) return
+  const fields: NonNullable<DialogSpec['fields']> = [
+    { kind: 'text', id: 'to', label: 'New name', value: name, validate: refNameCheck('branch') }
+  ]
+  if (upstream && remotes.includes(upstream.remote) && isRefName(upstream.remote) && isRefName(upstream.branch)) {
+    fields.push({
+      kind: 'check', id: 'upstream', label: `Also rename ${upstream.remote}/${upstream.branch}`,
+      hint: 'Keeps the remote branch’s commits and updates your local upstream.'
+    })
+  }
+  function remoteAction(values: Values, to: string): GitAction | null {
+    return upstream && values.upstream === true && upstream.branch !== to
+      ? { kind: 'renameRemoteBranch', remote: upstream.remote, from: upstream.branch, to }
+      : null
+  }
+  const answer = await openDialog({
+    title: `Rename ${name}`,
+    confirm: 'Rename',
+    fields,
+    preview: (values) => {
+      const to = String(values.to).trim()
+      const remote = remoteAction(values, to)
+      const localCommand = commandOf({ kind: 'renameBranch', from: name, to }, remotes)
+      if (!remote || !localCommand) return localCommand
+      const remoteCommand = commandOf(remote, remotes)
+      return remoteCommand && (to === name ? remoteCommand : `${localCommand} && ${remoteCommand}`)
+    }
+  })
+  if (!answer || host.repoPath() !== path) return
+  const to = String(answer.to).trim()
+  const remote = remoteAction(answer, to)
+  if (to !== name || !remote) {
+    const renamed = await perform({ kind: 'renameBranch', from: name, to }, { busy: 'Renaming…', done: `Renamed ${name} to ${to}` })
+    if (!renamed || host.repoPath() !== path) return
+  }
+  if (remote && upstream) {
+    await perform(remote, { busy: `Renaming ${upstream.remote}/${upstream.branch}…`, done: `Renamed upstream to ${upstream.remote}/${to}` })
+  }
 }
 
 async function deleteBranchFlow(name: string, twins: string[]): Promise<void> {

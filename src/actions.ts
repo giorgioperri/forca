@@ -38,7 +38,7 @@ export const isRevision = (value: string) => isHash(value) || isRefName(value)
 
 /** Fetch, pull and push talk to a remote: they may need credentials and take a while. */
 export function isRemoteAction(action: GitAction): boolean {
-  return ['fetch', 'pull', 'push', 'pushBranch', 'pushTag', 'deleteRemoteBranch', 'deleteRemoteTag'].includes(
+  return ['fetch', 'pull', 'push', 'pushBranch', 'renameRemoteBranch', 'pushTag', 'deleteRemoteBranch', 'deleteRemoteTag'].includes(
     action.kind
   )
 }
@@ -79,6 +79,8 @@ export interface BuildContext {
   /** Remote names of the repository; remote actions must name one of them. */
   remotes: readonly string[]
   conflictSideMissing?: boolean
+  /** The worker pins the source and its lease to the same commit. */
+  remoteRenameTip?: string
 }
 
 export type Built = { ok: true; args: string[]; after?: string[] } | { ok: false; message: string }
@@ -241,6 +243,25 @@ export function buildArgs(action: GitAction, ctx: BuildContext): Built {
       if (error) return bad(error)
       const flags = [...(action.setUpstream ? ['--set-upstream'] : []), ...(action.force ? ['--force-with-lease'] : [])]
       return ok('push', ...flags, action.remote, `refs/heads/${action.branch}`)
+    }
+    case 'renameRemoteBranch': {
+      const error = check(ref(action.from, 'branch'), ref(action.to, 'branch'), ref(action.remote, 'remote'), remote(action.remote))
+      if (error) return bad(error)
+      if (action.from === action.to) return bad('The upstream already has that name.')
+      const oldRef = `refs/heads/${action.from}`
+      const newRef = `refs/heads/${action.to}`
+      const tracking = `refs/remotes/${action.remote}/`
+      const tip = ctx.remoteRenameTip
+      if (tip !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)) return bad('Invalid remote branch tip.')
+      return {
+        ok: true,
+        args: [
+          'push', '--atomic', '--no-follow-tags', '--recurse-submodules=no',
+          `--force-with-lease=${oldRef}${tip ? `:${tip}` : ''}`, `--force-with-lease=${newRef}:`,
+          action.remote, `${tip ?? tracking + action.from}:${newRef}`, `:${oldRef}`
+        ],
+        after: ['branch', `--set-upstream-to=${tracking}${action.to}`, action.to]
+      }
     }
     case 'pushTag': {
       const error = check(ref(action.name, 'tag'), remote(action.remote))

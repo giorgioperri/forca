@@ -41,6 +41,7 @@ declare module 'orca' {
     'refs.list': { input: { path: string }; output: RefsLoad }
     /** Ref names and their commit targets for history navigation. */
     'refs.targets': { input: { path: string }; output: RefTargetsLoad }
+    'branch.upstream': { input: { path: string; branch: string }; output: { remote: string; branch: string } | null }
     /** Runs one git action in the background, without prompts. */
     'git.run': { input: { path: string; action: GitAction }; output: ActionResult }
     /** Runs a remote action or the configured merge tool in a new Orca terminal. */

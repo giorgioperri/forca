@@ -5,11 +5,56 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parsePatch } from './diff.ts'
 import { buildArgs } from './actions.ts'
-import { git, parseDiffTree, parseRefList, parseStatus, publishedAuthorCommit, readCommitAuthorEmail, readCommitDetails, readCommits, readFileBlame, readFileDiff, readFileHistory, readFileVersion, readGitHubRepositories, readLfsPointer, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
+import { git, parseDiffTree, parseRefList, parseStatus, publishedAuthorCommit, readBranchUpstream, readCommitAuthorEmail, readCommitDetails, readCommits, readFileBlame, readFileDiff, readFileHistory, readFileVersion, readGitHubRepositories, readLfsPointer, readRefList, readRefTargets, readRemoteRenameTip, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
 import type { GitAction } from './types.ts'
 
 const Z = '0000000000000000000000000000000000000000'
 const raw = (status: string) => `:100644 100644 ${Z} ${Z} ${status}`
+
+test('renaming an upstream preserves both tips and refuses stale or occupied remote refs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forca-remote-rename-'))
+  const remote = join(dir, 'remote.git')
+  const run = (...args: string[]) => git(dir, args)
+  const commit = (message: string) => run('-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-qm', message, '--allow-empty')
+  const remoteTip = async (branch: string) => (await git(remote, ['rev-parse', '--verify', `refs/heads/${branch}`])).trim()
+  try {
+    await run('init', '-qb', 'local-old')
+    await run('init', '-q', '--bare', '--initial-branch=main', remote)
+    await run('remote', 'add', 'origin', remote)
+    await commit('published')
+    await run('push', '--set-upstream', 'origin', 'HEAD:refs/heads/remote-old')
+    const published = await remoteTip('remote-old')
+    assert.deepEqual(await readBranchUpstream(dir, 'local-old'), { remote: 'origin', branch: 'remote-old' })
+    await commit('local only')
+    const local = (await run('rev-parse', 'HEAD')).trim()
+    await run('branch', '-m', 'local-old', 'new')
+    const action = { kind: 'renameRemoteBranch', remote: 'origin', from: 'remote-old', to: 'new' } as const
+    const remoteRenameTip = await readRemoteRenameTip(dir, action)
+    assert.equal(remoteRenameTip, published)
+    const built = buildArgs(action, { remotes: ['origin'], remoteRenameTip })
+    assert.ok(built.ok && built.after)
+
+    await run('push', 'origin', 'HEAD:refs/heads/remote-old')
+    await assert.rejects(run(...built.args), /stale info/)
+    assert.equal(await remoteTip('remote-old'), local)
+    await assert.rejects(remoteTip('new'))
+
+    await run('push', 'origin', `+${published}:refs/heads/remote-old`, 'HEAD:refs/heads/new')
+    await assert.rejects(run(...built.args), /stale info/)
+    assert.equal(await remoteTip('remote-old'), published)
+    assert.equal(await remoteTip('new'), local)
+
+    await run('push', 'origin', ':refs/heads/new')
+    await run(...built.args)
+    await run(...built.after)
+    await assert.rejects(remoteTip('remote-old'))
+    assert.equal(await remoteTip('new'), published)
+    assert.equal((await run('rev-parse', 'HEAD')).trim(), local)
+    assert.deepEqual(await readBranchUpstream(dir, 'new'), { remote: 'origin', branch: 'new' })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 test('pairs raw records with numstat, including renames and binaries', () => {
   const out = [

@@ -3,7 +3,7 @@ import type { FileChange, RepoStatus, WorktreeChanges } from '../types.ts'
 import { commitChanges, discardChanges, resolveConflict, stageChanges } from './actions.ts'
 import { createColumnResize } from './column-resize.ts'
 import { createDiffView } from './diffview.ts'
-import { el } from './dom.ts'
+import { el, icon, ICONS } from './dom.ts'
 import { createConflictView } from './merge-conflict.ts'
 
 type Layer = 'unstaged' | 'staged'
@@ -21,6 +21,15 @@ export function createWorktreeView(options: Options) {
   const node = el('div', 'worktree-view')
   const lists = el('div', 'worktree-lists')
   lists.id = 'worktree-file-lists'
+  const filterBar = el('div', 'changes-filter')
+  const filter = el('input', 'input')
+  filter.type = 'search'
+  filter.placeholder = 'Filter'
+  filter.autocomplete = 'off'
+  filter.spellcheck = false
+  filter.setAttribute('aria-label', 'Filter staged and unstaged files by name or path')
+  filterBar.append(icon(ICONS.search), filter)
+  lists.append(filterBar)
   const resizer = createColumnResize(node, lists, {
     key: 'forca.worktreeSidebarWidth', label: 'Resize Local Changes file lists', min: 172, max: 520, fraction: 0.6
   })
@@ -174,32 +183,46 @@ export function createWorktreeView(options: Options) {
     else syncDiff()
   }
 
+  function renderLists(): void {
+    if (!changes) return
+    const query = filter.value.trim().toLowerCase()
+    const focused = document.activeElement
+    for (const side of ['unstaged', 'staged'] as const) {
+      const section = sections[side]
+      const { files, truncated } = changes[side]
+      const matches = query
+        ? files.filter((file) => file.path.toLowerCase().includes(query) || file.from?.toLowerCase().includes(query))
+        : files
+      const label = side === 'staged' ? 'Staged' : 'Unstaged'
+      const total = `${files.length}${truncated ? '+' : ''}`
+      section.title.textContent = `${label} (${query ? `${matches.length} of ` : ''}${total})`
+      const empty = query && files.length ? truncated ? 'No matches in the loaded files.' : 'No matching files.' : 'No file changes.'
+      const signature = JSON.stringify([matches, empty])
+      if (signature === section.signature) continue
+      section.signature = signature
+      const previous = [...section.buttons].find(([, item]) => item === focused)?.[0]
+      section.buttons.clear()
+      const content = matches.length ? options.renderTree(matches, (file) => {
+        const button = options.renderFile(file, (opener, event) => pick(side, file, opener, event))
+        section.buttons.set(file.path, button)
+        return button
+      }) : el('p', 'pending', empty)
+      if (!matches.length) content.setAttribute('role', 'status')
+      section.content.replaceChildren(content)
+      if (previous) (section.buttons.get(previous) ?? filter).focus({ preventScroll: true })
+    }
+    selected = new Set([...selected].filter((path) => sections[layer].buttons.has(path)))
+    if (primary && !selected.has(primary)) primary = selected.values().next().value ?? null
+    if (anchor && !sections[layer].buttons.has(anchor)) anchor = null
+  }
+
   function update(next: WorktreeChanges, nextStatus: RepoStatus | null): void {
     const wasConflict = files(layer).some((file) => file.path === primary && file.status === 'U')
     changes = next
     status = nextStatus
-    const focused = document.activeElement
-    for (const side of ['unstaged', 'staged'] as const) {
-      const section = sections[side]
-      const { files, truncated } = next[side]
-      const signature = JSON.stringify(next[side])
-      if (signature === section.signature) continue
-      section.signature = signature
-      section.title.textContent = `${side === 'staged' ? 'Staged' : 'Unstaged'} (${files.length}${truncated ? '+' : ''})`
-      const previous = [...section.buttons].find(([, item]) => item === focused)?.[0]
-      section.buttons.clear()
-      const content = files.length ? options.renderTree(files, (file) => {
-        const button = options.renderFile(file, (opener, event) => pick(side, file, opener, event))
-        section.buttons.set(file.path, button)
-        return button
-      }) : el('p', 'pending', 'No file changes.')
-      section.content.replaceChildren(content)
-      if (previous) (section.buttons.get(previous) ?? section.button).focus({ preventScroll: true })
-    }
-    selected = new Set([...selected].filter((path) => sections[layer].buttons.has(path)))
-    if (primary && !selected.has(primary)) primary = selected.values().next().value ?? null
+    renderLists()
     if (!primary && wasConflict) {
-      const nextConflict = files('unstaged').find((file) => file.status === 'U')
+      const nextConflict = files('unstaged').find((file) => file.status === 'U' && sections.unstaged.buttons.has(file.path))
       if (nextConflict) {
         layer = 'unstaged'
         primary = nextConflict.path
@@ -208,7 +231,7 @@ export function createWorktreeView(options: Options) {
       }
     }
     if (!primary && initialSelection) {
-      if (files(layer).length === 0) layer = layer === 'unstaged' ? 'staged' : 'unstaged'
+      if (sections[layer].buttons.size === 0) layer = layer === 'unstaged' ? 'staged' : 'unstaged'
       primary = sections[layer].buttons.keys().next().value ?? null
       if (primary) {
         selected.add(primary)
@@ -220,6 +243,21 @@ export function createWorktreeView(options: Options) {
     syncSelection()
     syncDiff(true)
   }
+
+  function applyFilter(): void {
+    const previous = primary
+    renderLists()
+    syncSelection()
+    if (primary !== previous) syncDiff()
+  }
+
+  filter.addEventListener('input', applyFilter)
+  filter.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing || !filter.value) return
+    event.preventDefault()
+    filter.value = ''
+    applyFilter()
+  })
 
   async function run(action: () => Promise<boolean>): Promise<boolean> {
     if (working) return false
@@ -317,6 +355,10 @@ export function createWorktreeView(options: Options) {
     selectConflict() {
       const file = files('unstaged').find((entry) => entry.status === 'U')
       if (!file) return
+      if (!sections.unstaged.buttons.has(file.path)) {
+        filter.value = ''
+        renderLists()
+      }
       layer = 'unstaged'
       primary = anchor = file.path
       selected = new Set([file.path])
