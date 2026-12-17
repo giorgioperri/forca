@@ -82,6 +82,16 @@ test('which actions touch the worktree', () => {
   assert.ok(!changesWorktree({ kind: 'push', force: false }))
 })
 
+test('fast-forward only accepts a local branch and a full remote-tracking ref', () => {
+  const action = { kind: 'fastForwardBranch', branch: 'feature/x', upstream: 'refs/remotes/origin/main', current: false } as const
+  assert.ok(!changesWorktree(action))
+  assert.ok(changesWorktree({ ...action, current: true }))
+  refused({ ...action, branch: '--force' })
+  refused({ ...action, upstream: 'refs/heads/main' })
+  refused({ ...action, upstream: 'refs/remotes/origin/*' })
+  refused({ ...action, upstream: 'refs/remotes/origin/main:refs/heads/other' })
+})
+
 test('git failure messages are classified', () => {
   assert.match('fatal: could not read Username for \'https://github.com\': terminal prompts disabled', AUTH_FAILURE)
   assert.match('git@github.com: Permission denied (publickey).', AUTH_FAILURE)

@@ -1,4 +1,4 @@
-// Finline graph panel: an isolated HTML frame that draws the commit graph in SVG beside the
+// Forca graph panel: an isolated HTML frame that draws the commit graph in SVG beside the
 // commit list. It talks to the worker with orca.plugin.request and refreshes when the worker
 // posts `repo.changed` or Orca reports `workspace.changed`. Git actions live in actions.ts.
 import { edgePath, layoutGraph, rightmostLanes, type Layout } from '../layout.ts'
@@ -28,7 +28,7 @@ import { createDiffView, type DiffView } from './diffview.ts'
 import { currentBranchIcon, el, githubIcon, icon, ICONS, moving, svg } from './dom.ts'
 import { orca } from './frame.ts'
 import { initInspectorResize } from './inspector-resize.ts'
-import { openMenu, toast, tooltip, type MenuEntry } from './overlay.ts'
+import { closeMenu, openMenu, toast, tooltip, type MenuEntry, type MenuOptions } from './overlay.ts'
 
 const PAGE = 200
 /** The most commits the worker sends for one request (its MAX_LIMIT). */
@@ -74,6 +74,7 @@ const refFilterEl = $<HTMLInputElement>('ref-filter')
 const refNoteEl = $<HTMLElement>('ref-note')
 const allCommitsEl = $<HTMLButtonElement>('all-commits')
 const localChangesEl = $<HTMLButtonElement>('local-changes')
+const stashRefsEl = $<HTMLElement>('stash-refs')
 const refGroups = {
   branch: $<HTMLElement>('local-refs'),
   remote: $<HTMLElement>('remote-refs'),
@@ -339,6 +340,8 @@ const navFolderOpen = new Map<string, boolean>()
 type RefKind = keyof typeof refGroups
 const refKinds: RefKind[] = ['branch', 'remote', 'tag']
 const refSection = (kind: RefKind) => refGroups[kind].closest('details')!
+const stashSection = stashRefsEl.closest('details')!
+const navSections = [...refKinds.map(refSection), stashSection]
 let sectionsBeforeFilter: boolean[] | null = null
 
 async function loadRefNav(): Promise<void> {
@@ -362,13 +365,16 @@ async function loadRefNav(): Promise<void> {
 }
 
 function renderRefNav(): void {
+  // A refresh can replace the row or move its ref while the menu is open.
+  if (refNavEl.querySelector('.ref-link[aria-expanded="true"]')) closeMenu()
   navBranch = repo?.branch ?? null
   const query = refFilterEl.value.trim().toLowerCase()
   const targets = navTargets?.ok ? navTargets.refs : []
   const matches = targets.filter((ref) => (showRemotes || ref.kind !== 'remote') && ref.name.toLowerCase().includes(query))
-  if (query) sectionsBeforeFilter ??= refKinds.map((kind) => refSection(kind).open)
+  const matchingStashes = stashes.filter((stash) => `stash@{${stash.index}} ${stash.message}`.toLowerCase().includes(query))
+  if (query) sectionsBeforeFilter ??= navSections.map((section) => section.open)
   else if (sectionsBeforeFilter) {
-    for (const [i, kind] of refKinds.entries()) refSection(kind).open = sectionsBeforeFilter[i]
+    for (const [i, section] of navSections.entries()) section.open = sectionsBeforeFilter[i]
     sectionsBeforeFilter = null
   }
   for (const kind of refKinds) {
@@ -381,12 +387,41 @@ function renderRefNav(): void {
     section.hidden = entries.length === 0
     if (query && !section.hidden) section.open = true
   }
+  stashRefsEl.replaceChildren(...matchingStashes.map(renderStashLink))
+  stashSection.hidden = matchingStashes.length === 0
+  if (query && !stashSection.hidden) stashSection.open = true
   const note = !navTargets ? 'Loading refs…'
     : !navTargets.ok ? navTargets.message
-    : matches.length === 0 ? (query ? 'No matching refs' : 'No refs')
+    : matches.length === 0 && matchingStashes.length === 0 ? (query ? 'No matches' : 'No refs')
     : navTargets.truncated ? 'More refs are available in history search' : ''
   refNoteEl.textContent = note
   refNoteEl.hidden = !note
+}
+
+function bindNavMenu(
+  button: HTMLButtonElement,
+  open: (at: { x: number; y: number }, options: MenuOptions) => void
+): void {
+  button.setAttribute('aria-haspopup', 'menu')
+  button.setAttribute('aria-expanded', 'false')
+  const show = (at: { x: number; y: number }) => {
+    if (!status) return
+    open(at, {
+      returnFocus: button,
+      onClose: () => button.setAttribute('aria-expanded', 'false')
+    })
+    button.setAttribute('aria-expanded', 'true')
+  }
+  button.addEventListener('contextmenu', (event) => {
+    event.preventDefault()
+    show({ x: event.clientX, y: event.clientY })
+  })
+  button.addEventListener('keydown', (event) => {
+    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+    event.preventDefault()
+    const box = button.getBoundingClientRect()
+    show({ x: box.left, y: box.bottom })
+  })
 }
 
 function renderRefLink(ref: RefTarget, label: string): HTMLButtonElement {
@@ -400,6 +435,26 @@ function renderRefLink(ref: RefTarget, label: string): HTMLButtonElement {
     : ref.kind === 'remote' && isGitHubRef(ref.name) ? githubIcon() : icon(ICONS[ref.kind])
   button.append(glyph, el('span', '', label))
   button.addEventListener('click', () => void showInGraph(ref.hash))
+  bindNavMenu(button, (at, options) => {
+    // Include same-name remote branches even when the sidebar filter hides them.
+    const refs = navTargets?.ok ? navTargets.refs : []
+    const twins = ref.kind === 'branch'
+      ? (status?.remotes ?? []).filter((remote) => refs.some((target) => target.kind === 'remote' && target.name === `${remote}/${ref.name}`))
+      : []
+    refMenu(ref, twins, ref.hash, at, options)
+  })
+  return button
+}
+
+function renderStashLink(stash: Stash): HTMLButtonElement {
+  const name = `stash@{${stash.index}}`
+  const button = el('button', 'ref-link')
+  button.type = 'button'
+  button.title = `${name} · ${stash.message}`
+  button.setAttribute('aria-label', button.title)
+  button.append(icon(ICONS.stash), el('span', '', stash.message || name))
+  button.addEventListener('click', () => void showInGraph(stash.hash))
+  bindNavMenu(button, (at, options) => stashMenu(stash, at, options))
   return button
 }
 
@@ -512,6 +567,7 @@ async function fetchMore(): Promise<void> {
 async function apply(result: GraphLoad, append: boolean): Promise<void> {
   pickedRepo = result.ok && result.resolvedBy.startsWith('pinned')
   if (!result.ok) {
+    if (repo) closeMenu()
     repo = null
     refNavEl.hidden = true
     navTargets = null
@@ -531,12 +587,14 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
   if (result.resolvedBy.startsWith('pinned')) await pin(result.repo.path) // new terminals inherit it
   const switched = repo?.path !== result.repo.path
   const previousHosts = repo?.githubRemotes
+  const previousStashes = stashes
   const shown = new Set(switched ? [] : commits.map((c) => c.hash))
   repo = append && !switched ? { ...result.repo, githubRemotes: previousHosts } : result.repo
   commits = append ? commits.concat(result.commits) : result.commits
   stashes = result.stashes ?? []
   hasMore = result.hasMore
   if (switched) {
+    closeMenu()
     status = null // the other repo's: no uncommitted-changes row until this one's status arrives
     detailsCache.clear()
     diffView.close()
@@ -552,7 +610,8 @@ async function apply(result: GraphLoad, append: boolean): Promise<void> {
   renderHeader()
   renderList()
   if (!append) {
-    if (navTargets && previousHosts?.join('\n') !== repo.githubRemotes?.join('\n')) renderRefNav()
+    if (navTargets && (previousHosts?.join('\n') !== repo.githubRemotes?.join('\n') ||
+      JSON.stringify(previousStashes) !== JSON.stringify(stashes))) renderRefNav()
     selectDefaultCommit()
     void loadRefNav()
     animateArrivals(shown)
@@ -724,7 +783,7 @@ function showError(error: unknown): void {
 }
 
 function showPicker(text: string, candidates: Candidate[]): void {
-  showMessage('Which repository is this workspace?', `${text} Pick it once; Finline remembers.`, 'warning')
+  showMessage('Which repository is this workspace?', `${text} Pick it once; Forca remembers.`, 'warning')
   for (const candidate of candidates) {
     const button = el('button', '', candidate.name)
     button.type = 'button'
@@ -749,7 +808,7 @@ function detachedTag(): string | undefined {
 }
 
 function renderHeader(): void {
-  repoEl.textContent = repo?.name ?? 'Finline'
+  repoEl.textContent = repo?.name ?? 'Forca'
   // Shown on a detached HEAD too: the dropdown is the way back to a branch.
   branchEl.hidden = !repo
   branchEl.classList.toggle('detached', Boolean(repo && !repo.branch))
@@ -1690,6 +1749,7 @@ dockDetails.addEventListener('change', () => {
 wideNav.addEventListener('change', () => void loadRefNav())
 refFilterEl.addEventListener('input', renderRefNav)
 localChangesEl.addEventListener('click', () => void showInGraph(WORKTREE))
+bindNavMenu(localChangesEl, worktreeMenu)
 allCommitsEl.addEventListener('click', () => {
   const head = headCommit()
   if (head) void showInGraph(head.hash)
@@ -1737,7 +1797,7 @@ rowsEl.addEventListener('contextmenu', (event) => {
   const info = badge ? badgeRefs.get(badge) : undefined
   if (stash) stashMenu(stash, at, options)
   else if (!commit) worktreeMenu(at, options)
-  else if (info) refMenu(info.ref, info.remotes, commit, at, options)
+  else if (info && info.ref.kind !== 'detached') refMenu(info.ref, info.remotes, commit.hash, at, options)
   else commitMenu(commit, at, options)
 })
 

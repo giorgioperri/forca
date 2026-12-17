@@ -63,6 +63,8 @@ export function changesWorktree(action: GitAction): boolean {
       return true
     case 'createBranch':
       return action.checkout
+    case 'fastForwardBranch':
+      return action.current
     case 'reset':
       return action.mode !== 'soft'
     default:
@@ -158,6 +160,20 @@ export function buildArgs(action: GitAction, ctx: BuildContext): Built {
     case 'pull': {
       const mode = { 'ff-only': '--ff-only', rebase: '--rebase', merge: '--no-rebase' }[action.mode]
       return mode ? ok('pull', mode) : bad(`Unknown pull mode: ${action.mode}`)
+    }
+    case 'fastForwardBranch': {
+      const error = ref(action.branch, 'branch')
+      if (error) return bad(error)
+      const prefix = 'refs/remotes/'
+      if (typeof action.current !== 'boolean' || typeof action.upstream !== 'string' ||
+        !action.upstream.startsWith(prefix) || !isRefName(action.upstream.slice(prefix.length))) {
+        return bad('Expected a remote-tracking ref')
+      }
+      // An unforced fetch from this same repository enforces fast-forward and refuses to update
+      // a branch checked out in any worktree. It does not contact the remote or touch FETCH_HEAD.
+      return action.current
+        ? ok('merge', '--ff-only', '--no-autostash', action.upstream)
+        : ok('fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '.', `${action.upstream}:refs/heads/${action.branch}`)
     }
     case 'push':
       return action.force ? ok('push', '--force-with-lease') : ok('push')

@@ -2015,13 +2015,15 @@ mark {
 }
 
 /* The row a context menu acts on, while the menu is open. */
-.row.menu-target {
+.row.menu-target,
+.ref-link[aria-expanded='true'],
+#local-changes[aria-expanded='true'] {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--orca-primary, #3b82f6) 60%, transparent);
 }
 
 /* ---- Diff view: one file's diff in place of the list ------------------------------------------
    Red and green are mixed into the background, so removed and added lines sit on whatever the
-   theme paints. Orca gives frames no syntax colours, so those are Finline's own: one palette for
+   theme paints. Orca gives frames no syntax colours, so those are Forca's own: one palette for
    dark themes (the default) and one for light ones. Orca puts `light` or `dark` on <html> and swaps
    it in place; without either class the system preference decides. Each syntax colour keeps a
    contrast of at least 4.5 on the plain background and on the red and green tints, changed words

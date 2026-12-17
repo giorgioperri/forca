@@ -1,19 +1,18 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Finline logo: an orca's fin drawn as three graph lanes" width="128" height="128">
+  <img src="assets/icon.png" alt="Forca logo: an orca's fin drawn as three graph lanes" width="128" height="128">
 </p>
 
-<h1 align="center">Finline</h1>
+<h1 align="center">Forca</h1>
 
 <p align="center">
-  A git graph for <a href="https://onorca.dev">Orca</a>: the commits of the focused worktree in
-  colored lanes, with branches, tags and remotes, in Orca's right sidebar.
+  A <a href="https://git-fork.com/">Fork</a>-inspired Git client for <a href="https://onorca.dev">Orca</a>.
 </p>
 
-<p align="center"><em>fin</em> (an orca's fin) + <em>line</em> (the lanes of the graph).</p>
+<p align="center">Based on <a href="https://github.com/dennib/finline">Finline</a> by Denni Bevilacqua.</p>
 
-![The Finline panel with colored lanes, branch, remote and tag badges, and an expanded uncommitted changes row listing the changed files](assets/screenshot-graph.png)
+![Commit graph with colored lanes, ref badges, and an expanded uncommitted changes row](assets/screenshot-graph.png)
 
-![The Finline panel with the right-click menu of a branch badge open: check out, merge, rebase, push, rename, delete and copy name](assets/screenshot-sidebar.png)
+![Right-click menu on a branch badge with checkout, merge, rebase, push, rename and delete actions](assets/screenshot-sidebar.png)
 
 ## Features
 
@@ -26,8 +25,10 @@
 - Click a commit to open its details under it: hash, parents, author and committer, the full
   message, and the changed files as a folder tree with line counts.
 - Fits the narrow sidebar: author and hash columns appear only when there is room.
-- Git actions from a right-click on a commit or a badge (or Shift+F10, or the ⋯ in the details):
+- Git actions from a right-click on a commit, badge, or repository sidebar item (or Shift+F10 on a focused row):
   - branches and tags: check out, create, rename, delete, push, delete from the remote;
+  - fast-forward a local branch to its last fetched upstream without switching branches;
+  - stashes: apply, pop, create a branch, or drop;
   - integration: merge, rebase, cherry-pick, revert, and a banner to continue or abort a stopped
     one;
   - reset (soft, mixed, hard) and copying a hash or name.
@@ -35,21 +36,26 @@
 - Search the whole history (Ctrl/⌘+F or `/`): words or `"phrases"` in commit messages, branch and
   tag names, or the start of a hash, in every branch or only the current one, with Show in graph
   to jump back to a result. A switch hides remote branches.
-- Every action shows the git command it will run. Finline warns before changing files that have
+- Forca shows command previews in action dialogs, warns before changing files that have
   uncommitted changes or that an agent is working on, and asks before anything destructive.
 
-Diffs are planned.
+- Open a changed file to view its diff, side by side when there’s room.
 
 ## Install
 
-In Orca, open **Settings → Plugins**, search for **Finline** and install it. Then open the
-**Finline** tab in the right sidebar.
+Install from GitHub with the Orca CLI, then open the **Forca** tab in the right sidebar:
+
+```sh
+orca plugin install giorgioperri/forca
+```
+
+Orca prompts for approval. Forca has its own plugin ID (`giorgioperri.forca`) and installs separately from Finline.
 
 Requires Orca 1.4.248 or later and `git` on your `PATH`.
 
 ## Access it asks for
 
-Finline is a **full-access** plugin (`trusted-worker`): Orca asks you to approve it on install.
+Forca is a **full-access** plugin (`trusted-worker`): Orca asks you to approve it on install.
 
 - **Runs a worker process** that calls your system `git` in the focused workspace's folder and
   watches that repository's `.git` folder for changes. It reads on its own; it changes the
@@ -63,19 +69,19 @@ Finline is a **full-access** plugin (`trusted-worker`): Orca asks you to approve
 - **`terminal:send`**: when a fetch, pull or push needs credentials git cannot ask for in the
   background, "Run in terminal" opens a new Orca terminal with that git command.
 
-Finline itself makes no network requests and collects no data. Fetch, pull and push reach your
+Forca itself makes no network requests and collects no data. Fetch, pull and push reach your
 remotes through git, with your git credentials.
 
 ## Known limitations
 
-- Orca does not yet tell plugins the focused workspace's folder, so Finline matches it by name and
-  branch. When two workspaces share both (for example two worktrees on `develop`), Finline asks you
+- On older Orca hosts, Forca matches the focused workspace by name and branch. When two
+  workspaces share both (for example two worktrees on `develop`), Forca asks you
   once which repository it is.
 - Workspaces on remote (SSH) hosts are not supported yet: Orca doesn't tell plugins how to reach
-  a workspace's host, and Finline never guesses one. The panel says so instead of showing a graph.
+  a workspace's host, and Forca never guesses one. The panel says so instead of showing a graph.
 - On Windows, repositories inside WSL (whether Orca runs them in its WSL runtime or opens them as
   `\\wsl.localhost\…` folders) run `git` inside their distribution through `wsl.exe`, so that
-  distribution needs `git`. Windows can't watch files inside WSL, so Finline checks those
+  distribution needs `git`. Windows can't watch files inside WSL, so Forca checks those
   repositories for changes every 10 seconds instead of watching them.
 
 ## Development

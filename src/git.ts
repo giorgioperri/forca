@@ -278,7 +278,7 @@ export async function readRefList(cwd: string, maxTags: number, signal?: AbortSi
 
 /** Ref targets for the sidebar. Peel annotated tags, and skip symbolic and non-commit refs. */
 export async function readRefTargets(cwd: string, signal?: AbortSignal): Promise<{ refs: RefTarget[]; truncated: boolean }> {
-  const format = '%(refname)%00%(symref)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)'
+  const format = '%(refname)%00%(symref)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)%00%(upstream)'
   const out = await git(cwd, ['for-each-ref', '--sort=refname', `--format=${format}`, 'refs/heads', 'refs/remotes', 'refs/tags'], signal)
   const kinds = { heads: 'branch', remotes: 'remote', tags: 'tag' } as const
   const counts = { branch: 0, remote: 0, tag: 0 }
@@ -286,12 +286,13 @@ export async function readRefTargets(cwd: string, signal?: AbortSignal): Promise
   let truncated = false
   let bytes = 0
   for (const line of out.split(/\r?\n/)) {
-    const [ref, symbolic, type, direct, peeledType, peeled] = line.split('\0')
+    const [ref, symbolic, type, direct, peeledType, peeled, upstream] = line.split('\0')
     const [, group, ...parts] = ref.split('/')
     const kind = kinds[group as keyof typeof kinds]
     const hash = type === 'commit' ? direct : peeledType === 'commit' ? peeled : ''
     if (!kind || symbolic || !FULL_HASH.test(hash)) continue
-    const entry = { kind, hash, name: parts.join('/') }
+    const entry: RefTarget = { kind, hash, name: parts.join('/') }
+    if (kind === 'branch' && upstream.startsWith('refs/remotes/')) entry.upstream = upstream
     const size = Buffer.byteLength(JSON.stringify(entry)) + 1
     if (counts[kind] >= 500 || bytes + size > 850_000) {
       truncated = true

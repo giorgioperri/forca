@@ -1,7 +1,7 @@
 // Git actions from the panel: context menus for commits and refs, the fetch/pull/push toolbar,
 // the banner for a stopped merge or rebase, and the confirm → run → report flow they share.
 import { buildArgs, changesWorktree, isRefName } from '../actions.ts'
-import type { ActionResult, Commit, GitAction, Operation, Ref, RefsLoad, RepoStatus, Stash } from '../types.ts'
+import type { ActionResult, Commit, GitAction, Operation, Ref, RefTarget, RefsLoad, RepoStatus, Stash } from '../types.ts'
 import { el, icon, ICONS } from './dom.ts'
 import { orca } from './frame.ts'
 import { openDialog, openMenu, toast, tooltip, type DialogSpec, type MenuEntry, type MenuOptions, type TipSpec, type Values } from './overlay.ts'
@@ -97,7 +97,8 @@ function report(note: ReturnType<typeof toast>, action: GitAction, labels: Label
       return
     default: {
       const rejected = /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(result.message)
-      const notFastForward = /Not possible to fast-forward|diverging branches|cannot fast-forward/i.test(result.message)
+      const notFastForward = (action.kind === 'fastForwardBranch' && rejected) ||
+        /Not possible to fast-forward|diverging branches|cannot fast-forward/i.test(result.message)
       const actions =
         action.kind === 'push' && rejected
           ? [{ label: 'Force push…', run: () => void forcePush() }]
@@ -109,7 +110,7 @@ function report(note: ReturnType<typeof toast>, action: GitAction, labels: Label
             : undefined
       note.update({
         tone: 'error',
-        title: rejected ? 'The remote has commits you do not have' : notFastForward ? 'Cannot fast-forward' : `${labels.busy.replace(/…$/, '')} failed`,
+        title: notFastForward ? 'Cannot fast-forward' : rejected ? 'The remote has commits you do not have' : `${labels.busy.replace(/…$/, '')} failed`,
         detail: lastLines(result.message, 6),
         actions
       })
@@ -130,7 +131,7 @@ async function inTerminal(action: GitAction): Promise<void> {
   if (!path) return
   try {
     const result = await orca.plugin.request('git.terminal', { path, action })
-    if (result.ok) toast({ tone: 'info', title: 'Opened in a terminal', detail: 'Finline refreshes when it finishes.' })
+    if (result.ok) toast({ tone: 'info', title: 'Opened in a terminal', detail: 'Forca refreshes when it finishes.' })
     else toast({ tone: 'error', title: 'Could not open a terminal', detail: result.message })
   } catch (error) {
     toast({ tone: 'error', title: 'Could not open a terminal', detail: (error as Error).message })
@@ -483,24 +484,7 @@ export function commitMenu(commit: Commit, at: { x: number; y: number }, options
   const isMerge = commit.parents.length > 1
   const entries: MenuEntry[] = [
     { heading: `${short(commit.hash)} · ${clip(commit.subject, 36)}` },
-    {
-      label: 'Create branch here…',
-      run: () =>
-        void guarded({
-          title: `Create a branch at ${short(commit.hash)}`,
-          confirm: 'Create branch',
-          fields: [
-            { kind: 'text', id: 'name', label: 'Branch name', placeholder: 'feature/name', validate: refNameCheck('branch') },
-            { kind: 'check', id: 'checkout', label: 'Check it out', value: true }
-          ],
-          build: (v) => ({ kind: 'createBranch', name: String(v.name).trim(), at: commit.hash, checkout: Boolean(v.checkout) }),
-          labels: (v) => ({ busy: `Creating ${String(v.name).trim()}…`, done: `Created ${String(v.name).trim()}` })
-        })
-    },
-    {
-      label: 'Create tag here…',
-      run: () => void createTagFlow(commit, status)
-    },
+    ...creationEntries(commit.hash, short(commit.hash), status),
     {
       label: 'Check out this commit…',
       disabled: stopped || (isHead && !current ? 'Already checked out' : false),
@@ -579,50 +563,89 @@ export function commitMenu(commit: Commit, at: { x: number; y: number }, options
   openMenu(entries, at, options)
 }
 
-function createTagFlow(commit: Commit, status: RepoStatus): Promise<boolean> {
-  const remote = defaultRemote(status)
-  return (async () => {
-    const answer = await openDialog({
-      title: `Create a tag at ${short(commit.hash)}`,
-      confirm: 'Create tag',
-      fields: [
-        { kind: 'text', id: 'name', label: 'Tag name', placeholder: 'v1.2.3', validate: refNameCheck('tag') },
-        { kind: 'textarea', id: 'message', label: 'Message (optional: makes an annotated tag)' },
-        ...(remote ? [{ kind: 'check' as const, id: 'push', label: `Push it to ${remote}`, value: false }] : [])
-      ],
-      preview: (v) => commandOf({ kind: 'createTag', name: String(v.name).trim(), at: commit.hash, message: String(v.message) }, status.remotes)
-    })
-    if (!answer) return false
-    const name = String(answer.name).trim()
-    const created = await perform(
-      { kind: 'createTag', name, at: commit.hash, message: String(answer.message) || undefined },
-      { busy: `Creating ${name}…`, done: `Created tag ${name}` }
-    )
-    if (created && answer.push && remote) {
-      return perform({ kind: 'pushTag', name, remote }, { busy: `Pushing ${name}…`, done: `Pushed ${name} to ${remote}` })
+function creationEntries(hash: string, target: string, status: RepoStatus, fromRef = false): MenuEntry[] {
+  return [
+    {
+      label: fromRef ? 'New Branch…' : 'Create branch here…',
+      run: () =>
+        void guarded({
+          title: `Create a branch at ${target}`,
+          confirm: 'Create branch',
+          fields: [
+            { kind: 'text', id: 'name', label: 'Branch name', placeholder: 'feature/name', validate: refNameCheck('branch') },
+            { kind: 'check', id: 'checkout', label: 'Check it out', value: true }
+          ],
+          build: (v) => ({ kind: 'createBranch', name: String(v.name).trim(), at: hash, checkout: Boolean(v.checkout) }),
+          labels: (v) => ({ busy: `Creating ${String(v.name).trim()}…`, done: `Created ${String(v.name).trim()}` })
+        })
+    },
+    {
+      label: fromRef ? 'New Tag…' : 'Create tag here…',
+      run: () => void createTagFlow(hash, target, status)
     }
-    return created
-  })()
+  ]
 }
 
-// ---- Ref menus (badges) ----------------------------------------------------------------------
+async function createTagFlow(hash: string, target: string, status: RepoStatus): Promise<boolean> {
+  const path = host.repoPath()
+  const remote = defaultRemote(status)
+  const answer = await openDialog({
+    title: `Create a tag at ${target}`,
+    confirm: 'Create tag',
+    fields: [
+      { kind: 'text', id: 'name', label: 'Tag name', placeholder: 'v1.2.3', validate: refNameCheck('tag') },
+      { kind: 'textarea', id: 'message', label: 'Message (optional: makes an annotated tag)' },
+      ...(remote ? [{ kind: 'check' as const, id: 'push', label: `Push it to ${remote}`, value: false }] : [])
+    ],
+    preview: (v) => commandOf({ kind: 'createTag', name: String(v.name).trim(), at: hash, message: String(v.message) }, status.remotes)
+  })
+  if (!answer || host.repoPath() !== path) return false
+  const name = String(answer.name).trim()
+  const created = await perform(
+    { kind: 'createTag', name, at: hash, message: String(answer.message) || undefined },
+    { busy: `Creating ${name}…`, done: `Created tag ${name}` }
+  )
+  if (created && answer.push && remote && host.repoPath() === path) {
+    return perform({ kind: 'pushTag', name, remote }, { busy: `Pushing ${name}…`, done: `Pushed ${name} to ${remote}` })
+  }
+  return created
+}
+
+// ---- Ref menus (badges and repository navigation) --------------------------------------------
 
 /** `remotes` are remote names whose same-named branch the badge also shows (`main · origin`). */
-export function refMenu(ref: Ref, remotes: string[], commit: Commit, at: { x: number; y: number }, options?: MenuOptions): void {
+export function refMenu(ref: Ref & Pick<RefTarget, 'upstream'>, remotes: string[], hash: string, at: { x: number; y: number }, options?: MenuOptions): void {
   const status = host.status()
   if (!status) return
-  if (ref.kind === 'tag') return openMenu(tagEntries(ref.name, status), at, options)
-  if (ref.kind === 'remote') return openMenu(remoteBranchEntries(ref.name, status), at, options)
-  if (ref.kind === 'detached') return commitMenu(commit, at, options)
-  openMenu(localBranchEntries(ref.name, remotes, status), at, options)
+  const entries = ref.kind === 'tag' ? tagEntries(ref.name, status)
+    : ref.kind === 'remote' ? remoteBranchEntries(ref.name, status)
+    : localBranchEntries(ref.name, remotes, status, ref.upstream)
+  const what = ref.kind === 'tag' ? 'tag name' : 'branch name'
+  entries.push(
+    'separator',
+    ...creationEntries(hash, ref.name, status, true),
+    'separator',
+    { label: `Copy ${what}`, run: () => void copy(ref.name, what) }
+  )
+  openMenu(entries, at, options)
 }
 
-function localBranchEntries(name: string, twins: string[], status: RepoStatus): MenuEntry[] {
+function localBranchEntries(name: string, twins: string[], status: RepoStatus, upstream?: string): MenuEntry[] {
   const current = status.branch
   const isCurrent = name === current
   const stopped = stoppedOperation()
   const remote = defaultRemote(status)
   const entries: MenuEntry[] = [{ heading: name }]
+  const fastForward: MenuEntry[] = upstream ? [{
+    label: `Fast-Forward to '${upstream.slice('refs/remotes/'.length)}'`,
+    disabled: isCurrent && (stopped || (status.conflicts > 0 && 'Resolve the conflicts first')),
+    run: () => void guarded({
+      title: `Fast-forward ${name}`,
+      confirm: 'Fast-forward',
+      build: () => ({ kind: 'fastForwardBranch', branch: name, upstream, current: isCurrent }),
+      labels: () => ({ busy: `Fast-forwarding ${name}…`, done: `Fast-forwarded ${name}` })
+    })
+  }] : []
   if (!isCurrent) {
     entries.push(
       {
@@ -630,20 +653,22 @@ function localBranchEntries(name: string, twins: string[], status: RepoStatus): 
         disabled: stopped,
         run: () => void checkoutFlow(name)
       },
+      ...fastForward,
       {
         label: `Merge into ${current ?? 'current branch'}…`,
         disabled: (current ? false : 'HEAD is detached: check out a branch first') || stopped,
-        run: () => void mergeFlow(name, name, current!)
+        run: () => void mergeFlow(`refs/heads/${name}`, name, current!)
       },
       {
         label: `Rebase ${current ?? 'current branch'} onto ${name}…`,
         disabled: (current ? false : 'HEAD is detached: check out a branch first') || stopped,
-        run: () => void rebaseFlow(name, name, current!)
+        run: () => void rebaseFlow(`refs/heads/${name}`, name, current!)
       },
       'separator'
     )
   } else {
     entries.push(
+      ...fastForward,
       { label: 'Pull', hint: status.behind ? `↓${status.behind}` : undefined, disabled: !status.upstream && 'Tracks no remote branch', run: () => void pull() },
       { label: status.upstream ? 'Push' : 'Publish…', hint: status.ahead ? `↑${status.ahead}` : undefined, disabled: !remote && 'No remote', run: () => void push() },
       'separator'
@@ -687,14 +712,13 @@ function localBranchEntries(name: string, twins: string[], status: RepoStatus): 
       danger: true,
       disabled: isCurrent && 'You cannot delete the branch you are on',
       run: () => void deleteBranchFlow(name, twins)
-    },
-    'separator',
-    { label: 'Copy name', run: () => void copy(name, 'branch name') }
+    }
   )
   return entries
 }
 
 async function deleteBranchFlow(name: string, twins: string[]): Promise<void> {
+  const path = host.repoPath()
   const answer = await openDialog({
     title: `Delete ${name}`,
     text: 'Git refuses if the branch has commits not merged anywhere else, unless you force it.',
@@ -706,10 +730,11 @@ async function deleteBranchFlow(name: string, twins: string[]): Promise<void> {
     ],
     preview: (v) => `git branch ${v.force ? '-D' : '-d'} ${name}`
   })
-  if (!answer) return
+  if (!answer || host.repoPath() !== path) return
   const deleted = await perform({ kind: 'deleteBranch', name, force: Boolean(answer.force) }, { busy: `Deleting ${name}…`, done: `Deleted ${name}` })
   if (!deleted) return
   for (const remote of twins) {
+    if (host.repoPath() !== path) return
     if (answer[`remote:${remote}`]) {
       await perform({ kind: 'deleteRemoteBranch', remote, branch: name }, { busy: `Deleting ${remote}/${name}…`, done: `Deleted ${remote}/${name}` })
     }
@@ -744,8 +769,8 @@ function remoteBranchEntries(fullName: string, status: RepoStatus): MenuEntry[] 
     })
   }
   entries.push(
-    { label: `Merge into ${current ?? 'current branch'}…`, disabled: noBranch || stopped, run: () => void mergeFlow(fullName, fullName, current!) },
-    { label: `Rebase ${current ?? 'current branch'} onto ${fullName}…`, disabled: noBranch || stopped, run: () => void rebaseFlow(fullName, fullName, current!) },
+    { label: `Merge into ${current ?? 'current branch'}…`, disabled: noBranch || stopped, run: () => void mergeFlow(`refs/remotes/${fullName}`, fullName, current!) },
+    { label: `Rebase ${current ?? 'current branch'} onto ${fullName}…`, disabled: noBranch || stopped, run: () => void rebaseFlow(`refs/remotes/${fullName}`, fullName, current!) },
     'separator'
   )
   if (split) {
@@ -764,7 +789,6 @@ function remoteBranchEntries(fullName: string, status: RepoStatus): MenuEntry[] 
         })
     })
   }
-  entries.push('separator', { label: 'Copy name', run: () => void copy(fullName, 'branch name') })
   return entries
 }
 
@@ -786,6 +810,7 @@ function tagEntries(name: string, status: RepoStatus): MenuEntry[] {
       label: 'Delete…',
       danger: true,
       run: async () => {
+        const path = host.repoPath()
         const answer = await openDialog({
           title: `Delete tag ${name}`,
           confirm: 'Delete',
@@ -793,18 +818,17 @@ function tagEntries(name: string, status: RepoStatus): MenuEntry[] {
           fields: status.remotes.map((remote) => ({ kind: 'check' as const, id: `remote:${remote}`, label: `Also delete it from ${remote}`, value: false })),
           preview: () => `git tag -d ${name}`
         })
-        if (!answer) return
+        if (!answer || host.repoPath() !== path) return
         const deleted = await perform({ kind: 'deleteTag', name }, { busy: `Deleting ${name}…`, done: `Deleted tag ${name}` })
         if (!deleted) return
         for (const remote of status.remotes) {
+          if (host.repoPath() !== path) return
           if (answer[`remote:${remote}`]) {
             await perform({ kind: 'deleteRemoteTag', remote, name }, { busy: `Deleting ${name} from ${remote}…`, done: `Deleted ${name} from ${remote}` })
           }
         }
       }
-    },
-    'separator',
-    { label: 'Copy name', run: () => void copy(name, 'tag name') }
+    }
   )
   return entries
 }
@@ -937,7 +961,7 @@ export function initBranchSwitcher(button: HTMLButtonElement): void {
     const status = host.status()
     const current = status?.branch ?? null
     const blocked = stoppedOperation() || (busy ? 'Another git action is still running' : false)
-    const unsafe = (name: string) => (isRefName(name) ? false : 'Finline cannot pass this name to git')
+    const unsafe = (name: string) => (isRefName(name) ? false : 'Forca cannot pass this name to git')
     const { branches, tags, tagsTruncated } = load.refs
     const entries: MenuEntry[] = [{ heading: 'Branches' }]
     for (const { name, worktree } of branches) {

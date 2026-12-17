@@ -1,4 +1,4 @@
-// Syntax colours for the diff view. A small scanner written for Finline, with no dependencies:
+// Syntax colours for the diff view. A small scanner with no dependencies:
 // it knows comments, strings, numbers, keywords and a few shapes (calls, types, keys, tags), which
 // is what makes code readable at a glance. It is not a parser and doesn't try to be exact.
 //
@@ -261,7 +261,7 @@ function language(name: string): Language {
   return found
 }
 
-/** The language to colour `path` with, from its name; null when Finline has none for it. */
+/** The language to colour `path` with, from its name; null when no language matches. */
 export function languageOf(path: string): Language | null {
   const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
   // `Dockerfile.dev` is a Dockerfile: try the name before the first dot too.

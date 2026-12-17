@@ -127,6 +127,8 @@ export interface RefTarget {
   kind: 'branch' | 'remote' | 'tag'
   name: string
   hash: string
+  /** A local branch's configured remote-tracking ref, e.g. refs/remotes/origin/main. */
+  upstream?: string
 }
 
 export type RefTargetsLoad = { ok: true; refs: RefTarget[]; truncated: boolean } | { ok: false; message: string }
@@ -159,6 +161,7 @@ export type GitAction =
   // Remotes
   | { kind: 'fetch' }
   | { kind: 'pull'; mode: 'ff-only' | 'rebase' | 'merge' }
+  | { kind: 'fastForwardBranch'; branch: string; upstream: string; current: boolean }
   /** The current branch to its upstream. */
   | { kind: 'push'; force: boolean }
   | { kind: 'pushBranch'; branch: string; remote: string; setUpstream: boolean; force: boolean }

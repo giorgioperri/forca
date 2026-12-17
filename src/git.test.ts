@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parsePatch } from './diff.ts'
+import { buildArgs } from './actions.ts'
 import { git, parseDiffTree, parseRefList, parseStatus, readCommitDetails, readCommits, readFileDiff, readGitHubRemotes, readRefList, readRefTargets, readStashes, readUntrackedOfStash, readWorktreeChanges, searchCommits, stashAt } from './git.ts'
 
 const Z = '0000000000000000000000000000000000000000'
@@ -173,11 +174,13 @@ test('readRefList reads local branches with their worktree, and tags', async () 
     await run('tag', '-a', 'v2.0', '-m', 'Annotated release')
     await run('tag', 'file-v1', 'HEAD:a.txt')
     await run('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    await run('remote', 'add', 'origin', '.')
+    await run('branch', '--set-upstream-to=origin/main', 'main')
     const hash = (await run('rev-parse', 'HEAD')).trim()
     assert.deepEqual(await readRefTargets(dir), {
       refs: [
         { kind: 'branch', name: 'feat/x', hash },
-        { kind: 'branch', name: 'main', hash },
+        { kind: 'branch', name: 'main', hash, upstream: 'refs/remotes/origin/main' },
         { kind: 'remote', name: 'origin/main', hash },
         { kind: 'tag', name: 'v1.0', hash },
         { kind: 'tag', name: 'v2.0', hash }
@@ -187,6 +190,57 @@ test('readRefList reads local branches with their worktree, and tags', async () 
 
     await run('switch', '-q', '--detach', 'refs/tags/v1.0') // what checkoutTag runs
     assert.equal((await run('rev-parse', '--abbrev-ref', 'HEAD')).trim(), 'HEAD')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('fast-forward advances only the named branch and protects checked out or diverged branches', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'finline-fast-forward-'))
+  try {
+    const run = (...args: string[]) => git(dir, args)
+    await run('init', '-q', '-b', 'main')
+    await run('config', 'user.email', 'test@example.com')
+    await run('config', 'user.name', 'Test')
+    await run('commit', '--allow-empty', '-qm', 'base')
+    const base = (await run('rev-parse', 'HEAD')).trim()
+    await run('branch', 'topic')
+    await run('branch', 'held')
+    await run('worktree', 'add', '-q', join(dir, 'linked'), 'held')
+    await run('switch', '-qc', 'source')
+    await run('commit', '--allow-empty', '-qm', 'upstream')
+    const tip = (await run('rev-parse', 'HEAD')).trim()
+    const upstream = 'refs/remotes/origin/main'
+    await run('update-ref', upstream, tip)
+    await run('switch', '-q', 'main')
+
+    const fastForward = (branch: string, current: boolean) => {
+      const built = buildArgs({ kind: 'fastForwardBranch', branch, upstream, current }, { remotes: ['origin'] })
+      assert.ok(built.ok)
+      return run(...built.args)
+    }
+    const tipOf = async (ref: string) => (await run('rev-parse', ref)).trim()
+    await fastForward('topic', false)
+    assert.equal(await tipOf('topic'), tip)
+    assert.equal(await tipOf('HEAD'), base)
+    assert.equal((await run('branch', '--show-current')).trim(), 'main')
+
+    await assert.rejects(fastForward('held', false), /checked out/)
+    await assert.rejects(fastForward('main', false), /checked out/)
+    assert.equal(await tipOf('held'), base)
+    assert.equal(await tipOf('main'), base)
+
+    await run('commit', '--allow-empty', '-qm', 'diverged')
+    const diverged = await tipOf('HEAD')
+    await run('branch', 'diverged')
+    await assert.rejects(fastForward('main', true), /fast-forward/)
+    await assert.rejects(fastForward('diverged', false), /non-fast-forward/)
+    assert.equal(await tipOf('main'), diverged)
+    assert.equal(await tipOf('diverged'), diverged)
+
+    await run('switch', '-qc', 'behind', base)
+    await fastForward('behind', true)
+    assert.equal(await tipOf('HEAD'), tip)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

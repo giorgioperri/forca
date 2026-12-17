@@ -11,6 +11,10 @@ export type MenuEntry =
 
 let closeOpenMenu: (() => void) | null = null
 
+export function closeMenu(): void {
+  closeOpenMenu?.()
+}
+
 export interface MenuOptions {
   /** Focused again when the menu closes. */
   returnFocus?: HTMLElement

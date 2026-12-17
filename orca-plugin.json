@@ -1,16 +1,16 @@
 {
   "manifestVersion": 2,
-  "id": "finline",
-  "name": "Finline",
-  "version": "0.7.0",
-  "description": "Git graph for the active worktree: branches, tags and remotes in colored lanes, commit details, and git actions from a right-click.",
+  "id": "forca",
+  "name": "Forca",
+  "version": "0.8.0",
+  "description": "A Fork-inspired Git client for Orca with a commit graph, file diffs, and right-click Git actions.",
   "author": {
-    "name": "Denni Bevilacqua",
-    "url": "https://github.com/dennib"
+    "name": "Giorgio Perri",
+    "url": "https://github.com/giorgioperri"
   },
   "license": "MIT",
   "icon": "assets/icon.png",
-  "repository": "https://github.com/dennib/finline",
+  "repository": "https://github.com/giorgioperri/forca",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -21,7 +21,7 @@
     "panels": [
       {
         "id": "graph",
-        "title": "Finline",
+        "title": "Forca",
         "icon": "branch",
         "entry": "src/graph/index.html",
         "ui": "html"
@@ -41,17 +41,17 @@
   ],
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Finline: a git graph for Orca, beside the panel showing a repository with branches, merges, tags and uncommitted changes"
+    "alt": "A Git graph for Orca showing branches, merges, tags and uncommitted changes"
   },
   "screenshots": [
     {
       "path": "assets/screenshot-graph.png",
-      "alt": "The Finline panel with colored lanes, branch, remote and tag badges, and an expanded uncommitted changes row listing the changed files",
+      "alt": "Colored lanes, branch, remote and tag badges, and an expanded uncommitted changes row listing the changed files",
       "caption": "Every branch, and what's not committed yet"
     },
     {
       "path": "assets/screenshot-sidebar.png",
-      "alt": "The Finline panel with the right-click menu of a branch badge open: check out, merge, rebase, push, rename, delete and copy name",
+      "alt": "An open branch badge menu with actions to check out, merge, rebase, push, rename, delete and copy the branch name",
       "caption": "Git actions a right-click away"
     }
   ]

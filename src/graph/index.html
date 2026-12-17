@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Finline</title>
+    <title>Forca</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header class="bar">
       <button class="repo-button" id="switch-repo" type="button" aria-haspopup="menu" title="Change repository">
-        <span class="repo" id="repo">Finline</span>
+        <span class="repo" id="repo">Forca</span>
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M4.5 6.5L8 10l3.5-3.5" />
         </svg>
@@ -43,7 +43,7 @@
           <button id="all-commits" type="button" aria-pressed="true">All Commits</button>
         </div>
         <div class="ref-filter">
-          <input class="input" id="ref-filter" type="search" placeholder="Filter refs" aria-label="Filter branches, remotes and tags" autocomplete="off" />
+          <input class="input" id="ref-filter" type="search" placeholder="Filter refs and stashes" aria-label="Filter branches, remotes, tags and stashes" autocomplete="off" />
         </div>
         <div class="ref-groups" id="ref-groups">
           <div class="ref-note" id="ref-note" role="status"></div>
@@ -58,6 +58,10 @@
           <details>
             <summary>Tags</summary>
             <div id="tag-refs"></div>
+          </details>
+          <details open hidden>
+            <summary>Stashes</summary>
+            <div id="stash-refs"></div>
           </details>
         </div>
       </nav>

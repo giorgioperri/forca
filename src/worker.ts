@@ -1,4 +1,4 @@
-// Finline's worker: finds the focused workspace's repository (local or in WSL),
+// Forca's worker: finds the focused workspace's repository (local or in WSL),
 // reads it with git, runs the git actions the panel asks for, and watches/polls the repo so open panels refresh.
 import { watch, type FSWatcher } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -8,6 +8,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { AUTH_FAILURE, buildArgs, CONFLICT, isRemoteAction, stashTarget } from './actions'
 import {
   currentBranch,
+  git,
   gitDirs,
   gitVersion,
   readCommitDetails,
@@ -127,12 +128,12 @@ async function resolveRepo(orca: OrcaWorkerApi, preferredPath?: string): Promise
   }
 
   // Workspaces on another host (SSH, a paired machine): plugins can't yet learn how to reach the
-  // host, and Finline never guesses one, so git never runs there.
+  // host, and Forca never guesses one, so git never runs there.
   if (matches.some((w) => !isLocal(w.hostId))) {
     return {
       ok: false,
       reason: 'not-found',
-      message: `"${context.displayName}" is on a remote host. Finline doesn't support remote workspaces yet.`
+      message: `"${context.displayName}" is on a remote host. Forca doesn't support remote workspaces yet.`
     }
   }
 
@@ -349,6 +350,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       const built = buildArgs(action, { remotes: await remoteNames(path) })
       if (!built.ok) return { ok: false, reason: 'invalid', message: built.message }
+      if (action.kind === 'fastForwardBranch') {
+        const ref = `refs/heads/${action.branch}`
+        const tracked = await git(path, ['for-each-ref', '--format=%(refname)%00%(upstream)', '--', ref], signal)
+        if (tracked.trimEnd() !== `${ref}\0${action.upstream}`) {
+          return { ok: false, reason: 'invalid', message: 'The branch or its upstream changed. Refresh the graph and try again.' }
+        }
+        if (action.current) {
+          const status = await readStatus(path, signal)
+          if (status.branch !== action.branch || status.operation || status.conflicts) {
+            return { ok: false, reason: 'invalid', message: 'The checkout changed or a Git operation is in progress. Finish it and try again.' }
+          }
+        }
+      }
       // Stash indexes shift when a stash is added or dropped elsewhere: act only on the one meant.
       const target = stashTarget(action)
       if (target && !(await stashAt(path, target.index, signal))?.startsWith(target.hash.toLowerCase())) {
@@ -385,7 +399,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // quoting is enough for any shell the terminal runs.
     const quote = (arg: string) => (/^[\w.\/@:+=-]+$/.test(arg) ? arg : `"${arg}"`)
     const command = ['git', ...built.args].map(quote).join(' ')
-    await orca.host.call('terminal.create', { workspaceId, title: `Finline: git ${built.args[0]}`, command })
+    await orca.host.call('terminal.create', { workspaceId, title: `Forca: git ${built.args[0]}`, command })
     return { ok: true }
   })
 

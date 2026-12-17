@@ -4,7 +4,7 @@ Guidance for coding agents (Claude Code, Codex and others) working in this repos
 
 ## What this is
 
-Finline is an [Orca](https://onorca.dev) plugin (Orca: a desktop IDE that runs coding agents in parallel git worktrees). It draws a git graph of the focused worktree in Orca's right sidebar. The plugin folder *is* the repo: `orca-plugin.json` at the root, TypeScript sources shipped as-is. **There is no build step and no `package.json`.** Orca transpiles `.ts` itself, strips types only and never type-checks.
+Forca is an [Orca](https://onorca.dev) plugin (Orca: a desktop IDE that runs coding agents in parallel git worktrees). It draws a git graph of the focused worktree in Orca's right sidebar. The plugin folder *is* the repo: `orca-plugin.json` at the root, TypeScript sources shipped as-is. **There is no build step and no `package.json`.** Orca transpiles `.ts` itself, strips types only and never type-checks.
 
 Orca's plugin docs live in `stablyai/orca` under `docs/reference/`: `plugin-authoring.md`, `plugin-manifest.md`, `plugin-host-api.md`, `plugin-declarative-ui.md`. Read the relevant one before using a host API or manifest field. The API is Alpha and the docs are the source of truth.
 
@@ -14,11 +14,11 @@ Orca's plugin docs live in `stablyai/orca` under `docs/reference/`: `plugin-auth
 node --test src/*.test.ts                                        # layout, git parser, diff, highlighting and action tests (Node >= 22.18 strips types)
 node --test --test-name-pattern="merge" src/layout.test.ts       # a single test
 orca plugin validate .                                           # manifest checks the catalog runs
-orca plugin dev load . [--approve <fingerprint>]                 # load as dev plugin `local.finline`
+orca plugin dev load . [--approve <fingerprint>]                 # load as dev plugin `local.forca`
 orca plugin dev watch .                                          # load + stream logs + reload on save
 orca plugin dev request . graph.load --data '{"limit":5}'        # call a worker handler without the panel
-orca plugin shot local.finline [--width 340] [--out file.png]    # PNG of the panel as Orca draws it
-orca plugin logs local.finline                                   # worker `orca.log` + frame console.warn/error
+orca plugin shot local.forca [--width 340] [--out file.png]      # PNG of the panel as Orca draws it
+orca plugin logs local.forca                                     # worker `orca.log` + frame console.warn/error
 ```
 
 - A first `dev load` (or one after adding capabilities) prints an approval fingerprint. Approving grants full access, so **ask the user before passing `--approve`**.
@@ -93,7 +93,7 @@ The catalog lists from `main`, using the version tag and the `orca-plugin` GitHu
 2. Fast-forward `main` to `develop` and push.
 3. Run `git tag -a vX.Y.Z -m vX.Y.Z` and push the tag.
 
-The listing at `onorca.dev/plugins/dennib/finline` updates after the indexer runs (every ~30 min). Catalog images (`icon`, `cover`, `screenshots` in `assets/`) have size limits in `plugin-manifest.md`. `assets/icon.svg` is the icon's source.
+Catalog images (`icon`, `cover`, `screenshots` in `assets/`) have size limits in `plugin-manifest.md`. `assets/icon.svg` is the icon's source.
 
 ## Constraints
 
